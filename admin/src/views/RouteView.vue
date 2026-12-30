@@ -32,6 +32,10 @@ const form = reactive({
 const showPreview = ref(false);
 const previewRoute = ref<RouteItem | null>(null);
 
+const editorMap = ref<InstanceType<typeof MapView> | null>(null);
+const planning = ref(false);
+const planMessage = ref('');
+
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size)));
 const estimatedDistance = computed(() => polylineLength(form.points));
 const pickMarkers = computed(() =>
@@ -60,6 +64,7 @@ function openCreate(): void {
   editingId.value = null;
   Object.assign(form, { name: '', startName: '', endName: '', remark: '', points: [] });
   formError.value = '';
+  planMessage.value = '';
   showEditor.value = true;
 }
 
@@ -73,15 +78,78 @@ function openEdit(item: RouteItem): void {
     points: item.points.map((point) => [point[0], point[1]] as LngLat),
   });
   formError.value = '';
+  planMessage.value = '';
   showEditor.value = true;
 }
 
+/** 复制一条已有路线，改个名字就能交，省得重新描点 */
+function openCopy(item: RouteItem): void {
+  editingId.value = null;
+  Object.assign(form, {
+    name: `${item.name} 副本`,
+    startName: item.start_name,
+    endName: item.end_name,
+    remark: item.remark ?? '',
+    points: item.points.map((point) => [point[0], point[1]] as LngLat),
+  });
+  formError.value = '';
+  planMessage.value = `已复制「${item.name}」的 ${item.points.length} 个坐标点`;
+  showEditor.value = true;
+}
+
+async function fillName(point: LngLat, target: 'start' | 'end'): Promise<void> {
+  const name = await editorMap.value?.locate(point);
+  if (!name) return;
+  if (target === 'start' && !form.startName.trim()) form.startName = name;
+  if (target === 'end' && !form.endName.trim()) form.endName = name;
+}
+
 function addPoint(point: LngLat): void {
+  const isFirst = form.points.length === 0;
   form.points.push(point);
+  planMessage.value = '';
+  // 空着的名称用逆地理编码自动补上，已填的不覆盖
+  if (isFirst && !form.startName.trim()) void fillName(point, 'start');
+  else if (!isFirst && !form.endName.trim()) void fillName(point, 'end');
 }
 
 function undoPoint(): void {
   form.points.pop();
+  planMessage.value = '';
+}
+
+function movePoint(index: number, delta: number): void {
+  const next = index + delta;
+  if (next < 0 || next >= form.points.length) return;
+  const list = form.points;
+  const [item] = list.splice(index, 1);
+  list.splice(next, 0, item);
+  planMessage.value = '';
+}
+
+function clearPoints(): void {
+  form.points = [];
+  planMessage.value = '';
+}
+
+/** 用高德驾车规划把已点出的锚点连成贴真实道路的完整轨迹 */
+async function autoPlan(): Promise<void> {
+  planMessage.value = '';
+  if (form.points.length < 2) {
+    planMessage.value = '先在地图上点起点和终点，再加途经点';
+    return;
+  }
+  planning.value = true;
+  try {
+    const path = await editorMap.value?.planRoute(form.points);
+    if (!path || path.length < 2) throw new Error('没能生成路线');
+    form.points = path;
+    planMessage.value = `已按真实道路生成 ${path.length} 个坐标点，里程 ${distanceText(polylineLength(path))}`;
+  } catch (error) {
+    planMessage.value = error instanceof Error ? error.message : '路线规划失败，请检查高德 Key 是否开通路线规划';
+  } finally {
+    planning.value = false;
+  }
 }
 
 function submit(): Promise<void> {
@@ -188,6 +256,7 @@ onMounted(load);
           <div class="mt-4 flex gap-2 border-t border-slate-100 pt-3">
             <button class="btn-ghost btn-sm" @click="preview(item)">查看</button>
             <button class="btn-ghost btn-sm" @click="openEdit(item)">编辑</button>
+            <button class="btn-ghost btn-sm" @click="openCopy(item)">复制</button>
             <button class="btn-danger btn-sm ml-auto" @click="remove(item)">删除</button>
           </div>
         </div>
@@ -209,13 +278,14 @@ onMounted(load);
     <ModalDialog
       :open="showEditor"
       :title="editingId ? '编辑路线' : '新增路线'"
-      subtitle="在地图上依次点击途经点，系统按坐标顺序连成运行路线"
+      subtitle="在地图上点起点和终点（可加途经点），再点「按道路自动连线」生成贴路的完整轨迹"
       width="max-w-5xl"
       @close="showEditor = false"
     >
       <div class="grid gap-4 lg:grid-cols-[1fr_360px]">
         <div>
           <MapView
+            ref="editorMap"
             :route="form.points"
             :markers="pickMarkers"
             height="420px"
@@ -225,9 +295,16 @@ onMounted(load);
           <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
             <span class="rounded-lg bg-slate-50 px-2 py-1">已选 {{ form.points.length }} 个点</span>
             <span class="rounded-lg bg-slate-50 px-2 py-1">估算里程 {{ distanceText(estimatedDistance) }}</span>
+            <button class="btn-primary btn-sm" :disabled="planning || form.points.length < 2" @click="autoPlan">
+              {{ planning ? '规划中…' : '按道路自动连线' }}
+            </button>
             <button class="btn-ghost btn-sm" :disabled="form.points.length === 0" @click="undoPoint">撤销上一个点</button>
-            <button class="btn-ghost btn-sm" :disabled="form.points.length === 0" @click="form.points = []">清空</button>
+            <button class="btn-ghost btn-sm" :disabled="form.points.length === 0" @click="clearPoints">清空</button>
           </div>
+          <p v-if="planMessage" class="mt-2 rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-700">{{ planMessage }}</p>
+          <p class="mt-2 text-[11px] leading-relaxed text-slate-400">
+            用法：先点起点和终点（要绕行就再点几个途经点），再点「按道路自动连线」，系统用高德驾车规划把锚点连成贴真实道路的完整轨迹；起点/终点名称留空时会自动按坐标反查地名。
+          </p>
         </div>
 
         <div class="space-y-3">
@@ -253,9 +330,19 @@ onMounted(load);
           <div class="rounded-xl border border-slate-200 p-3">
             <p class="text-xs font-medium text-slate-500">坐标点（按顺序）</p>
             <ol class="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-slate-500">
-              <li v-for="(point, index) in form.points" :key="index" class="flex justify-between font-mono">
-                <span>{{ index + 1 }}. {{ point[0].toFixed(5) }}, {{ point[1].toFixed(5) }}</span>
-                <button class="text-red-400 hover:text-red-600" @click="form.points.splice(index, 1)">删除</button>
+              <li v-for="(point, index) in form.points" :key="index" class="flex items-center justify-between gap-2 font-mono">
+                <span class="truncate">{{ index + 1 }}. {{ point[0].toFixed(5) }}, {{ point[1].toFixed(5) }}</span>
+                <span class="flex shrink-0 items-center gap-1.5">
+                  <button class="text-slate-300 hover:text-slate-600 disabled:opacity-30" :disabled="index === 0" @click="movePoint(index, -1)">↑</button>
+                  <button
+                    class="text-slate-300 hover:text-slate-600 disabled:opacity-30"
+                    :disabled="index === form.points.length - 1"
+                    @click="movePoint(index, 1)"
+                  >
+                    ↓
+                  </button>
+                  <button class="text-red-400 hover:text-red-600" @click="form.points.splice(index, 1)">删</button>
+                </span>
               </li>
               <li v-if="form.points.length === 0" class="text-slate-400">还没有选点</li>
             </ol>

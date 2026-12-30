@@ -225,6 +225,91 @@ function onSvgClick(event: MouseEvent): void {
   emit('pick', [Number(lng.toFixed(6)), Number(lat.toFixed(6))]);
 }
 
+/* ---------------------- 道路规划 / 逆地理编码（按需加载插件） ---------------------- */
+function loadPlugin(name: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!amap) {
+      reject(new Error('地图还没加载好'));
+      return;
+    }
+    const timer = window.setTimeout(() => reject(new Error(`${name} 加载超时`)), 12000);
+    try {
+      amap.plugin(name, () => {
+        window.clearTimeout(timer);
+        resolve();
+      });
+    } catch (error) {
+      window.clearTimeout(timer);
+      reject(error instanceof Error ? error : new Error('插件加载失败'));
+    }
+  });
+}
+
+/** 把「起点 + 若干途经点 + 终点」交给高德驾车规划，返回贴真实道路的完整轨迹点 */
+async function planRoute(anchorPoints: LngLat[]): Promise<LngLat[]> {
+  if (!amap) throw new Error('地图还没加载好，请稍后再试');
+  if (anchorPoints.length < 2) throw new Error('至少要有起点和终点');
+  await loadPlugin('AMap.Driving');
+
+  const first = anchorPoints[0];
+  const last = anchorPoints[anchorPoints.length - 1];
+  const middle = anchorPoints.slice(1, -1);
+  // 驾车规划最多 16 个途经点，超出时均匀抽样
+  const limit = 15;
+  const step = middle.length / (limit + 1);
+  const kept =
+    middle.length > limit
+      ? Array.from({ length: limit }, (_, i) => middle[Math.min(middle.length - 1, Math.floor(step * (i + 1)))])
+      : middle;
+  const waypoints = kept.map((p) => new amap.LngLat(p[0], p[1]));
+
+  const driving = new amap.Driving({ map: null, hideMarkers: true });
+  return new Promise<LngLat[]>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error('路线规划超时，请重试')), 15000);
+    driving.search(
+      new amap.LngLat(first[0], first[1]),
+      new amap.LngLat(last[0], last[1]),
+      waypoints.length ? { waypoints } : {},
+      (status: string, result: any) => {
+        window.clearTimeout(timer);
+        if (status !== 'complete' || !result?.routes?.length) {
+          reject(new Error(result?.info ?? '高德没有返回可用路线'));
+          return;
+        }
+        const path: LngLat[] = [];
+        (result.routes[0].steps ?? []).forEach((stepResult: any) => {
+          (stepResult.path ?? []).forEach((p: any) => {
+            const prev = path[path.length - 1];
+            if (!prev || prev[0] !== p.lng || prev[1] !== p.lat) path.push([p.lng, p.lat]);
+          });
+        });
+        if (path.length < 2) reject(new Error('规划结果为空'));
+        else resolve(path);
+      },
+    );
+  });
+}
+
+/** 逆地理编码：坐标 → 地名，用于自动填起点/终点名称 */
+async function locate(point: LngLat): Promise<string> {
+  if (!amap) return '';
+  try {
+    await loadPlugin('AMap.Geocoder');
+  } catch {
+    return '';
+  }
+  return new Promise<string>((resolve) => {
+    const timer = window.setTimeout(() => resolve(''), 8000);
+    const geocoder = new amap.Geocoder({ radius: 500 });
+    geocoder.getAddress([point[0], point[1]], (status: string, result: any) => {
+      window.clearTimeout(timer);
+      resolve(status === 'complete' ? (result?.regeocode?.formattedAddress ?? '') : '');
+    });
+  });
+}
+
+defineExpose({ planRoute, locate });
+
 onMounted(() => {
   initAmap();
 });

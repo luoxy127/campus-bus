@@ -1,0 +1,27 @@
+# Render Blueprint：把 GitHub 仓库一键部署成公网可访问的 Web 服务
+# 用法：登录 Render → New → Blueprint → 选择 luoxy127/campus-bus → Apply
+services:
+  - type: web
+    name: campus-bus
+    runtime: node
+    plan: free
+    region: singapore
+    branch: main
+    buildCommand: npm ci --prefix admin && npm run build --prefix admin && npm ci --prefix server && npm run build --prefix server
+    # 容器每次冷启动先跑种子脚本：库里已有数据会自动跳过，空库则生成当天演示数据
+    startCommand: cd server && node dist/db/seed.js && node dist/server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.23.2
+      - key: TZ
+        value: Asia/Shanghai
+      - key: ADMIN_DIST
+        value: ../admin/dist
+      - key: JWT_SECRET
+        generateValue: true
+      - key: DB_FILE
+        value: ./data/bus.db
+      # DeepSeek Key 不写进仓库，部署后在 Render 控制台手动填；留空则 AI 助手走规则兜底
+      - key: DEEPSEEK_API_KEY
+        sync: false
