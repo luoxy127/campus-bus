@@ -1,0 +1,223 @@
+<template>
+  <view class="page">
+    <view class="head">
+      <text class="head-title">AI 智能查询</text>
+      <text class="head-desc">用自然语言问自己的任务，例如“我今天的任务”“有多少个未完成任务”</text>
+      <view class="quick-row">
+        <text v-for="(q, index) in quickQuestions" :key="index" class="quick" @click="askQuick(q)">{{ q }}</text>
+      </view>
+    </view>
+
+    <scroll-view class="chat" :scroll-y="true" :scroll-top="scrollTop">
+      <view v-for="(msg, index) in messages" :key="index" class="msg-row">
+        <view class="bubble" :class="msg.role == 'user' ? 'bubble-user' : 'bubble-ai'">
+          <text class="bubble-text" :class="msg.role == 'user' ? 'bubble-text-user' : 'bubble-text-ai'">{{ msg.content }}</text>
+        </view>
+      </view>
+      <view v-if="loading" class="msg-row">
+        <view class="bubble bubble-ai">
+          <text class="bubble-text bubble-text-ai">思考中...</text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <view class="input-bar">
+      <input class="input" v-model="draft" placeholder="问我关于任务的问题" @confirm="sendMessage" />
+      <button class="send-btn" size="mini" :disabled="loading" @click="sendMessage">发送</button>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { postJson, errText } from '@/utils/request'
+
+type ChatMessage = {
+  role: string
+  content: string
+}
+
+const quickQuestions: string[] = [
+  '我今天的任务',
+  '进行中的任务',
+  '我有多少个任务',
+  '未处理报警'
+]
+
+const messages = ref<ChatMessage[]>([])
+const draft = ref<string>('')
+const loading = ref<boolean>(false)
+const scrollTop = ref<number>(0)
+
+onLoad(() => {
+  const welcome: ChatMessage = { role: 'assistant', content: '你好，我是调度助手。可以问我“我今天的任务”“有几个待认定任务”等问题，我会查数据库后回答。' }
+  messages.value = [welcome]
+})
+
+const scrollToBottom = () => {
+  scrollTop.value = scrollTop.value + 10000
+}
+
+/** 只把最近 8 条对话发给后端，控制 token 与上下文长度 */
+const buildHistory = (): UTSJSONObject[] => {
+  const history: UTSJSONObject[] = []
+  const start = Math.max(0, messages.value.length - 8)
+  for (let i = start; i < messages.value.length; i++) {
+    const item = new UTSJSONObject()
+    item.set('role', messages.value[i].role)
+    item.set('content', messages.value[i].content)
+    history.push(item)
+  }
+  return history
+}
+
+const sendMessage = () => {
+  const text = draft.value.trim()
+  if (text == '' || loading.value) {
+    return
+  }
+  const userMsg: ChatMessage = { role: 'user', content: text }
+  messages.value.push(userMsg)
+  draft.value = ''
+  scrollToBottom()
+
+  loading.value = true
+  const body = new UTSJSONObject()
+  body.set('message', text)
+  body.set('history', buildHistory())
+
+  postJson('/agent/chat', body)
+    .then((data: UTSJSONObject) => {
+      loading.value = false
+      const reply = data.getString('reply') ?? '没有拿到回答'
+      const mode = data.getString('mode') ?? ''
+      const suffix = mode == 'rule' ? '\n\n（未配置 DeepSeek Key，本次为规则解析兜底回答）' : ''
+      const aiMsg: ChatMessage = { role: 'assistant', content: reply + suffix }
+      messages.value.push(aiMsg)
+      scrollToBottom()
+    })
+    .catch((e: any | null) => {
+      loading.value = false
+      const errMsg: ChatMessage = { role: 'assistant', content: '查询失败：' + errText(e) }
+      messages.value.push(errMsg)
+      scrollToBottom()
+    })
+}
+
+const askQuick = (q: string) => {
+  draft.value = q
+  sendMessage()
+}
+</script>
+
+<style>
+.page {
+  flex: 1;
+  background-color: #f5f7fb;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 64px;
+}
+
+.head {
+  background-color: #1d4ed8;
+  padding: 14px 16px;
+}
+
+.head-title {
+  font-size: 18px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.head-desc {
+  margin-top: 4px;
+  font-size: 11px;
+  color: #dbeafe;
+}
+
+.quick-row {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.quick {
+  font-size: 11px;
+  color: #1d4ed8;
+  background-color: #ffffff;
+  border-radius: 12px;
+  padding: 5px 10px;
+  margin-right: 8px;
+  margin-bottom: 6px;
+}
+
+.chat {
+  flex: 1;
+  padding: 12px;
+}
+
+.msg-row {
+  display: flex;
+  flex-direction: row;
+  margin-bottom: 10px;
+}
+
+.bubble {
+  max-width: 560rpx;
+  border-radius: 12px;
+  padding: 10px 12px;
+}
+
+.bubble-user {
+  background-color: #1d4ed8;
+  margin-left: auto;
+}
+
+.bubble-ai {
+  background-color: #ffffff;
+}
+
+.bubble-text {
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.bubble-text-user {
+  color: #ffffff;
+}
+
+.bubble-text-ai {
+  color: #1e293b;
+}
+
+.input-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 8px 12px 14px 12px;
+  background-color: #ffffff;
+}
+
+.input {
+  flex: 1;
+  height: 40px;
+  background-color: #f1f5f9;
+  border-radius: 10px;
+  padding-left: 12px;
+  padding-right: 12px;
+  font-size: 13px;
+}
+
+.send-btn {
+  margin-left: 8px;
+  background-color: #1d4ed8;
+  color: #ffffff;
+  border-radius: 8px;
+  font-size: 13px;
+}
+</style>

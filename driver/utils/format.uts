@@ -1,0 +1,56 @@
+/**
+ * 展示层格式化：状态文案 / 时间 / 距离
+ */
+export function statusText(status: string): string {
+  if (status == 'ASSIGNED') return '待认定'
+  if (status == 'CONFIRMED') return '已认定'
+  if (status == 'RUNNING') return '进行中'
+  if (status == 'COMPLETED') return '已完成'
+  if (status == 'CANCELLED') return '已取消'
+  return status
+}
+
+/** 状态标签配色：#rrggbb */
+export function statusColor(status: string): string {
+  if (status == 'ASSIGNED') return '#b45309'
+  if (status == 'CONFIRMED') return '#0e7490'
+  if (status == 'RUNNING') return '#1d4ed8'
+  if (status == 'COMPLETED') return '#15803d'
+  if (status == 'CANCELLED') return '#64748b'
+  return '#334155'
+}
+
+export function statusBg(status: string): string {
+  if (status == 'ASSIGNED') return '#fef3c7'
+  if (status == 'CONFIRMED') return '#cffafe'
+  if (status == 'RUNNING') return '#dbeafe'
+  if (status == 'COMPLETED') return '#dcfce7'
+  if (status == 'CANCELLED') return '#e2e8f0'
+  return '#e2e8f0'
+}
+
+/** 2026-12-25 07:30:00 → 12-25 07:30 */
+export function shortTime(value: string): string {
+  if (value == '') return '-'
+  if (value.length < 16) return value
+  return value.substring(5, 16)
+}
+
+/** 2026-12-25 07:30:00 → 07:30 */
+export function hourMinute(value: string): string {
+  if (value.length < 16) return value
+  return value.substring(11, 16)
+}
+
+/** 2026-12-25 07:30:00 → 2026-12-25 */
+export function dayOnly(value: string): string {
+  if (value.length < 10) return value
+  return value.substring(0, 10)
+}
+
+export function distanceText(meters: number): string {
+  if (meters >= 1000) {
+    return (meters / 1000).toFixed(1) + ' km'
+  }
+  return meters.toFixed(0) + ' m'
+}

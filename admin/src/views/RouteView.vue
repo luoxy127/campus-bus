@@ -1,0 +1,303 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref } from 'vue';
+import { routeApi } from '@/api';
+import type { LngLat, RouteItem } from '@/api/types';
+import MapView from '@/components/MapView.vue';
+import ModalDialog from '@/components/ModalDialog.vue';
+import { useToast } from '@/composables/useToast';
+import { distanceText } from '@/utils/format';
+import { polylineLength } from '@/utils/geo';
+
+const toast = useToast();
+
+const routes = ref<RouteItem[]>([]);
+const total = ref(0);
+const page = ref(1);
+const size = 8;
+const keyword = ref('');
+const loading = ref(false);
+
+const showEditor = ref(false);
+const editingId = ref<number | null>(null);
+const saving = ref(false);
+const formError = ref('');
+const form = reactive({
+  name: '',
+  startName: '',
+  endName: '',
+  remark: '',
+  points: [] as LngLat[],
+});
+
+const showPreview = ref(false);
+const previewRoute = ref<RouteItem | null>(null);
+
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / size)));
+const estimatedDistance = computed(() => polylineLength(form.points));
+const pickMarkers = computed(() =>
+  form.points.map((point, index) => ({
+    lng: point[0],
+    lat: point[1],
+    title: index === 0 ? '起点' : index === form.points.length - 1 ? '终点' : `${index + 1}`,
+    color: index === 0 ? '#10b981' : index === form.points.length - 1 ? '#ef4444' : '#2563eb',
+  })),
+);
+
+async function load(): Promise<void> {
+  loading.value = true;
+  try {
+    const result = await routeApi.list({ keyword: keyword.value || undefined, page: page.value, size });
+    routes.value = result.list;
+    total.value = result.total;
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '加载失败');
+  } finally {
+    loading.value = false;
+  }
+}
+
+function openCreate(): void {
+  editingId.value = null;
+  Object.assign(form, { name: '', startName: '', endName: '', remark: '', points: [] });
+  formError.value = '';
+  showEditor.value = true;
+}
+
+function openEdit(item: RouteItem): void {
+  editingId.value = item.id;
+  Object.assign(form, {
+    name: item.name,
+    startName: item.start_name,
+    endName: item.end_name,
+    remark: item.remark ?? '',
+    points: item.points.map((point) => [point[0], point[1]] as LngLat),
+  });
+  formError.value = '';
+  showEditor.value = true;
+}
+
+function addPoint(point: LngLat): void {
+  form.points.push(point);
+}
+
+function undoPoint(): void {
+  form.points.pop();
+}
+
+function submit(): Promise<void> {
+  formError.value = '';
+  if (!form.name.trim() || !form.startName.trim() || !form.endName.trim()) {
+    formError.value = '路线名称、起点名称、终点名称都要填写';
+    return Promise.resolve();
+  }
+  if (form.points.length < 2) {
+    formError.value = '请在地图上至少点 2 个坐标点';
+    return Promise.resolve();
+  }
+  saving.value = true;
+  return (async () => {
+    try {
+      const payload = {
+        name: form.name.trim(),
+        startName: form.startName.trim(),
+        endName: form.endName.trim(),
+        remark: form.remark,
+        points: form.points,
+        distanceM: estimatedDistance.value,
+        durationMin: Math.max(5, Math.round(estimatedDistance.value / 400)),
+      };
+      if (editingId.value) {
+        await routeApi.update(editingId.value, payload);
+        toast.success('路线已更新');
+      } else {
+        await routeApi.create(payload);
+        toast.success('路线创建成功');
+      }
+      showEditor.value = false;
+      await load();
+    } catch (error) {
+      formError.value = error instanceof Error ? error.message : '保存失败';
+    } finally {
+      saving.value = false;
+    }
+  })();
+}
+
+async function remove(item: RouteItem): Promise<void> {
+  if (!window.confirm(`确认删除路线「${item.name}」？`)) return;
+  try {
+    await routeApi.remove(item.id);
+    toast.success('路线已删除');
+    await load();
+  } catch (error) {
+    toast.error(error instanceof Error ? error.message : '删除失败');
+  }
+}
+
+function preview(item: RouteItem): void {
+  previewRoute.value = item;
+  showPreview.value = true;
+}
+
+function search(): void {
+  page.value = 1;
+  load();
+}
+
+function goPage(next: number): void {
+  if (next < 1 || next > totalPages.value) return;
+  page.value = next;
+  load();
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <div class="space-y-4">
+    <div class="card flex flex-wrap items-center gap-2 px-5 py-3">
+      <input v-model="keyword" class="input max-w-xs" placeholder="路线名称 / 起点 / 终点" @keyup.enter="search" />
+      <button class="btn-ghost" @click="search">查询</button>
+      <button class="btn-primary ml-auto" @click="openCreate">+ 新增路线</button>
+    </div>
+
+    <div class="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
+      <div v-for="item in routes" :key="item.id" class="card flex flex-col overflow-hidden">
+        <MapView
+          :route="item.points"
+          :markers="[
+            { lng: item.points[0]?.[0] ?? 0, lat: item.points[0]?.[1] ?? 0, title: item.start_name, color: '#10b981' },
+            {
+              lng: item.points[item.points.length - 1]?.[0] ?? 0,
+              lat: item.points[item.points.length - 1]?.[1] ?? 0,
+              title: item.end_name,
+              color: '#ef4444',
+            },
+          ]"
+          height="170px"
+          class="rounded-none border-0 border-b border-slate-100"
+        />
+        <div class="flex flex-1 flex-col p-4">
+          <h3 class="text-sm font-semibold text-slate-800">{{ item.name }}</h3>
+          <p class="mt-1 text-xs text-slate-400">{{ item.start_name }} → {{ item.end_name }}</p>
+          <div class="mt-3 flex gap-4 text-xs text-slate-500">
+            <span>里程 {{ distanceText(item.distance_m) }}</span>
+            <span>约 {{ item.duration_min }} 分钟</span>
+            <span>{{ item.points.length }} 个点</span>
+          </div>
+          <div class="mt-4 flex gap-2 border-t border-slate-100 pt-3">
+            <button class="btn-ghost btn-sm" @click="preview(item)">查看</button>
+            <button class="btn-ghost btn-sm" @click="openEdit(item)">编辑</button>
+            <button class="btn-danger btn-sm ml-auto" @click="remove(item)">删除</button>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="!loading && routes.length === 0" class="card p-12 text-center text-sm text-slate-400 lg:col-span-2 2xl:col-span-3">
+        暂无路线，点击右上角「新增路线」，在地图上依次点出途经点即可
+      </div>
+    </div>
+
+    <div class="flex items-center justify-between text-xs text-slate-500">
+      <span>共 {{ total }} 条 · 第 {{ page }} / {{ totalPages }} 页</span>
+      <div class="flex gap-2">
+        <button class="btn-ghost btn-sm" :disabled="page <= 1" @click="goPage(page - 1)">上一页</button>
+        <button class="btn-ghost btn-sm" :disabled="page >= totalPages" @click="goPage(page + 1)">下一页</button>
+      </div>
+    </div>
+
+    <ModalDialog
+      :open="showEditor"
+      :title="editingId ? '编辑路线' : '新增路线'"
+      subtitle="在地图上依次点击途经点，系统按坐标顺序连成运行路线"
+      width="max-w-5xl"
+      @close="showEditor = false"
+    >
+      <div class="grid gap-4 lg:grid-cols-[1fr_360px]">
+        <div>
+          <MapView
+            :route="form.points"
+            :markers="pickMarkers"
+            height="420px"
+            pickable
+            @pick="addPoint"
+          />
+          <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+            <span class="rounded-lg bg-slate-50 px-2 py-1">已选 {{ form.points.length }} 个点</span>
+            <span class="rounded-lg bg-slate-50 px-2 py-1">估算里程 {{ distanceText(estimatedDistance) }}</span>
+            <button class="btn-ghost btn-sm" :disabled="form.points.length === 0" @click="undoPoint">撤销上一个点</button>
+            <button class="btn-ghost btn-sm" :disabled="form.points.length === 0" @click="form.points = []">清空</button>
+          </div>
+        </div>
+
+        <div class="space-y-3">
+          <div>
+            <label class="label">路线名称 *</label>
+            <input v-model="form.name" class="input" placeholder="例如：旗山校区 → 福州南站" />
+          </div>
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="label">起点名称 *</label>
+              <input v-model="form.startName" class="input" placeholder="起点" />
+            </div>
+            <div>
+              <label class="label">终点名称 *</label>
+              <input v-model="form.endName" class="input" placeholder="终点" />
+            </div>
+          </div>
+          <div>
+            <label class="label">备注</label>
+            <textarea v-model="form.remark" rows="2" class="input" placeholder="选填，例如：经三环快速路" />
+          </div>
+
+          <div class="rounded-xl border border-slate-200 p-3">
+            <p class="text-xs font-medium text-slate-500">坐标点（按顺序）</p>
+            <ol class="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-slate-500">
+              <li v-for="(point, index) in form.points" :key="index" class="flex justify-between font-mono">
+                <span>{{ index + 1 }}. {{ point[0].toFixed(5) }}, {{ point[1].toFixed(5) }}</span>
+                <button class="text-red-400 hover:text-red-600" @click="form.points.splice(index, 1)">删除</button>
+              </li>
+              <li v-if="form.points.length === 0" class="text-slate-400">还没有选点</li>
+            </ol>
+          </div>
+
+          <p v-if="formError" class="rounded-lg bg-red-50 px-3 py-2 text-xs text-red-600">{{ formError }}</p>
+        </div>
+      </div>
+
+      <template #footer>
+        <button class="btn-ghost" @click="showEditor = false">取消</button>
+        <button class="btn-primary" :disabled="saving" @click="submit">
+          {{ saving ? '保存中…' : '保存路线' }}
+        </button>
+      </template>
+    </ModalDialog>
+
+    <ModalDialog
+      :open="showPreview"
+      :title="previewRoute?.name ?? '路线预览'"
+      :subtitle="previewRoute ? `${previewRoute.start_name} → ${previewRoute.end_name}` : ''"
+      width="max-w-4xl"
+      @close="showPreview = false"
+    >
+      <MapView
+        v-if="previewRoute"
+        :route="previewRoute.points"
+        :markers="[
+          { lng: previewRoute.points[0]?.[0] ?? 0, lat: previewRoute.points[0]?.[1] ?? 0, title: previewRoute.start_name, color: '#10b981' },
+          {
+            lng: previewRoute.points[previewRoute.points.length - 1]?.[0] ?? 0,
+            lat: previewRoute.points[previewRoute.points.length - 1]?.[1] ?? 0,
+            title: previewRoute.end_name,
+            color: '#ef4444',
+          },
+        ]"
+        height="460px"
+      />
+      <p v-if="previewRoute" class="mt-2 text-xs text-slate-400">
+        里程 {{ distanceText(previewRoute.distance_m) }} · 约 {{ previewRoute.duration_min }} 分钟 ·
+        {{ previewRoute.points.length }} 个坐标点
+      </p>
+    </ModalDialog>
+  </div>
+</template>

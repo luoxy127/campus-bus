@@ -1,0 +1,244 @@
+<template>
+  <view class="page">
+    <view class="nav" :style="{ paddingTop: statusBarHeight + 'px' }">
+      <text class="nav-title">校车接送司机端</text>
+    </view>
+
+    <view class="body" :style="{ marginTop: (statusBarHeight + 52) + 'px' }">
+      <view class="hero">
+        <text class="hero-title">司机登录</text>
+        <text class="hero-desc">登录后可查看派给自己的接送任务、扫码认定、上报轨迹并签名完成</text>
+      </view>
+
+      <view class="card">
+        <text class="label">用户名</text>
+        <input class="input" v-model="username" placeholder="例如 driver1" />
+
+        <text class="label">密码</text>
+        <input class="input" v-model="password" password placeholder="演示密码 123456" />
+
+        <view class="row-between" @click="toggleServer">
+          <text class="label-plain">服务器地址（可选）</text>
+          <text class="link">{{ serverOpened ? '收起' : '展开' }}</text>
+        </view>
+
+        <view v-if="serverOpened">
+          <input class="input" v-model="baseUrl" placeholder="http://192.168.1.100:3001" />
+          <text class="hint">手机与电脑需在同一局域网；真机不能用 localhost，模拟器用 10.0.2.2</text>
+        </view>
+
+        <button class="login-btn" type="primary" :disabled="loading" @click="handleLogin">
+          {{ loading ? '登录中...' : '登 录' }}
+        </button>
+
+        <text v-if="message != ''" class="msg">{{ message }}</text>
+      </view>
+
+      <view class="tip-card">
+        <text class="tip-title">演示账号</text>
+        <text class="tip-item">driver1 / 123456（陈明）</text>
+        <text class="tip-item">driver2 / 123456（林芳）</text>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { postJson, errText } from '@/utils/request'
+import { DEFAULT_BASE_URL, getBaseUrl, saveAuth, setBaseUrl, getToken } from '@/utils/config'
+
+const statusBarHeight = ref<number>(20)
+const username = ref<string>('driver1')
+const password = ref<string>('123456')
+const baseUrl = ref<string>(DEFAULT_BASE_URL)
+const serverOpened = ref<boolean>(false)
+const loading = ref<boolean>(false)
+const message = ref<string>('')
+
+onLoad(() => {
+  const sysInfo = uni.getSystemInfoSync()
+  statusBarHeight.value = sysInfo.statusBarHeight ?? 20
+  baseUrl.value = getBaseUrl()
+  // 已登录则直接进任务列表
+  if (getToken() != '') {
+    uni.reLaunch({ url: '/pages/task/list' })
+  }
+})
+
+const toggleServer = () => {
+  serverOpened.value = !serverOpened.value
+}
+
+const handleLogin = () => {
+  if (username.value.trim() == '' || password.value == '') {
+    message.value = '请输入用户名和密码'
+    return
+  }
+  const serverUrl = baseUrl.value.trim()
+  if (serverUrl.startsWith('http') == false) {
+    message.value = '服务器地址需以 http:// 或 https:// 开头'
+    return
+  }
+  setBaseUrl(serverUrl)
+
+  loading.value = true
+  message.value = ''
+
+  const body = new UTSJSONObject()
+  body.set('username', username.value.trim())
+  body.set('password', password.value)
+
+  postJson('/auth/login', body)
+    .then((data: UTSJSONObject) => {
+      loading.value = false
+      const token = data.getString('token') ?? ''
+      const user = data.getJSON('user') ?? new UTSJSONObject()
+      const role = user.getString('role') ?? ''
+      if (role != 'driver') {
+        message.value = '该账号不是司机账号，请用管理端登录'
+        return
+      }
+      saveAuth(token, user)
+      uni.showToast({ title: '登录成功', icon: 'success' })
+      uni.reLaunch({ url: '/pages/task/list' })
+    })
+    .catch((e: any | null) => {
+      loading.value = false
+      message.value = errText(e)
+    })
+}
+</script>
+
+<style>
+.page {
+  flex: 1;
+  background-color: #f5f7fb;
+}
+
+.nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  background-color: #1d4ed8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 99;
+}
+
+.nav-title {
+  color: #ffffff;
+  font-size: 17px;
+  font-weight: bold;
+}
+
+.body {
+  padding: 24px 18px 40px 18px;
+}
+
+.hero {
+  margin-bottom: 18px;
+}
+
+.hero-title {
+  font-size: 24px;
+  font-weight: bold;
+  color: #0f172a;
+}
+
+.hero-desc {
+  margin-top: 8px;
+  font-size: 13px;
+  color: #64748b;
+  line-height: 20px;
+}
+
+.card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 18px;
+}
+
+.label {
+  font-size: 13px;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+.label-plain {
+  font-size: 13px;
+  color: #475569;
+}
+
+.input {
+  height: 42px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e2e8f0;
+  border-radius: 10px;
+  padding-left: 12px;
+  padding-right: 12px;
+  margin-bottom: 14px;
+  background-color: #f8fafc;
+  font-size: 15px;
+  color: #0f172a;
+}
+
+.row-between {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.link {
+  font-size: 13px;
+  color: #1d4ed8;
+}
+
+.hint {
+  font-size: 11px;
+  color: #94a3b8;
+  line-height: 17px;
+  margin-top: -6px;
+  margin-bottom: 10px;
+}
+
+.login-btn {
+  margin-top: 6px;
+  background-color: #1d4ed8;
+  color: #ffffff;
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+.msg {
+  margin-top: 12px;
+  text-align: center;
+  font-size: 13px;
+  color: #dc2626;
+}
+
+.tip-card {
+  margin-top: 16px;
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.tip-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.tip-item {
+  font-size: 12px;
+  color: #64748b;
+  margin-top: 4px;
+}
+</style>

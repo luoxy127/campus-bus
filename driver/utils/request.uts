@@ -1,0 +1,88 @@
+/**
+ * 统一请求封装：注入 Token、拆 { code, message, data } 信封、401 自动回登录页
+ * 后端约定：code === 0 为成功，其余为业务/权限错误
+ */
+import { getBaseUrl, getToken, clearAuth } from './config'
+
+function buildHeader(): UTSJSONObject {
+  const header: UTSJSONObject = new UTSJSONObject()
+  header.set('Content-Type', 'application/json')
+  const token = getToken()
+  if (token != '') {
+    header.set('Authorization', 'Bearer ' + token)
+  }
+  return header
+}
+
+function emptyObject(): UTSJSONObject {
+  return new UTSJSONObject()
+}
+
+/** GET 请求，返回信封里的 data 节点 */
+export function getJson(path: string): Promise<UTSJSONObject> {
+  return new Promise<UTSJSONObject>((resolve, reject) => {
+    uni.request({
+      url: getBaseUrl() + '/api' + path,
+      method: 'GET',
+      header: buildHeader(),
+      timeout: 15000,
+      success: (res) => {
+        const body = res.data as UTSJSONObject
+        const code = body.getNumber('code') ?? -1
+        if (code == 0) {
+          resolve(body.getJSON('data') ?? emptyObject())
+        } else {
+          if (code == 401) {
+            clearAuth()
+          }
+          reject(new Error(body.getString('message') ?? '请求失败'))
+        }
+      },
+      fail: (err) => {
+        reject(new Error('网络请求失败：' + err.errMsg))
+      }
+    })
+  })
+}
+
+/** POST 请求，body 为 JSON 对象，返回信封里的 data 节点 */
+export function postJson(path: string, body: UTSJSONObject): Promise<UTSJSONObject> {
+  return new Promise<UTSJSONObject>((resolve, reject) => {
+    uni.request({
+      url: getBaseUrl() + '/api' + path,
+      method: 'POST',
+      header: buildHeader(),
+      timeout: 15000,
+      data: JSON.stringify(body),
+      success: (res) => {
+        const respBody = res.data as UTSJSONObject
+        const code = respBody.getNumber('code') ?? -1
+        if (code == 0) {
+          resolve(respBody.getJSON('data') ?? emptyObject())
+        } else {
+          if (code == 401) {
+            clearAuth()
+          }
+          reject(new Error(respBody.getString('message') ?? '请求失败'))
+        }
+      },
+      fail: (err) => {
+        reject(new Error('网络请求失败：' + err.errMsg))
+      }
+    })
+  })
+}
+
+/** 统一的错误提示 */
+export function toastError(text: string): void {
+  uni.showToast({ title: text, icon: 'none', duration: 2500 })
+}
+
+/** uni-app x 的 catch 参数是 any | null，这里统一转成可读文案 */
+export function errText(e: any | null): string {
+  if (e == null) {
+    return '请求失败'
+  }
+  const err = e as Error
+  return err.message
+}

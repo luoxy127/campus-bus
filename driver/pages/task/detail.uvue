@@ -1,0 +1,675 @@
+<template>
+  <view class="page">
+    <view v-if="!loaded" class="loading-box">
+      <text class="loading-text">加载中...</text>
+    </view>
+
+    <view v-else>
+      <view class="head-card">
+        <view class="head-top">
+          <text class="code">{{ task.code }}</text>
+          <view class="badge" :style="{ backgroundColor: badgeBg(task.status) }">
+            <text class="badge-text" :style="{ color: badgeColor(task.status) }">{{ badgeText(task.status) }}</text>
+          </view>
+        </view>
+        <text class="time">{{ task.startTime }} → {{ hmText(task.endTime) }}</text>
+        <text class="route-name">{{ task.routeStart }} → {{ task.routeEnd }}</text>
+        <view class="step-row">
+          <view class="step" v-for="(step, index) in steps" :key="index">
+            <view class="step-dot" :style="{ backgroundColor: step.done ? '#1d4ed8' : '#e2e8f0' }">
+              <text class="step-num" :style="{ color: step.done ? '#ffffff' : '#94a3b8' }">{{ index + 1 }}</text>
+            </view>
+            <text class="step-label" :style="{ color: step.done ? '#1d4ed8' : '#94a3b8' }">{{ step.label }}</text>
+          </view>
+        </view>
+      </view>
+
+      <view class="card">
+        <view class="card-head">
+          <text class="card-title">路线跟踪</text>
+          <text class="card-sub">规划 {{ task.distanceM }} m / 约 {{ task.durationMin }} min</text>
+        </view>
+        <map class="map" :latitude="center.latitude" :longitude="center.longitude" :scale="13"
+          :markers="markers" :polyline="polylines" :include-points="includePoints"></map>
+        <view class="legend">
+          <text class="legend-item">● 规划路线</text>
+          <text class="legend-item legend-track">● 实际轨迹</text>
+          <text class="legend-off">● 偏离点触发报警</text>
+        </view>
+        <text v-if="task.latestTime != ''" class="latest">
+          最新定位 {{ shortTimeText(task.latestTime) }} · 距路线 {{ task.latestDistance }} m · 速度 {{ task.latestSpeed }} km/h
+        </text>
+        <text v-else class="latest">尚未上报轨迹点</text>
+        <text class="map-hint">规划 {{ task.routePoints.length }} 点 · 轨迹 {{ task.track.length }} 点 · 绘制 {{ polylines.length }} 条线 / {{ markers.length }} 个标记</text>
+      </view>
+
+      <view v-if="task.alarms.length > 0" class="card">
+        <view class="card-head">
+          <text class="card-title">偏离报警</text>
+          <text class="card-sub">{{ task.alarms.length }} 条</text>
+        </view>
+        <view v-for="(alarm, index) in task.alarms" :key="alarm.id" class="alarm-row">
+          <text class="alarm-msg">{{ alarm.message }}</text>
+          <text class="alarm-meta">{{ shortTimeText(alarm.createdAt) }} · {{ alarm.status == 'PENDING' ? '待处理' : '已处理' }}</text>
+        </view>
+      </view>
+
+      <view class="card">
+        <view class="card-head">
+          <text class="card-title">任务信息</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">校车</text>
+          <text class="info-value">{{ task.plateNo }} · {{ task.busModel }} · {{ task.capacity }} 座</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">车辆编码</text>
+          <text class="info-value">{{ task.busCode }}</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">司机</text>
+          <text class="info-value">{{ task.driverName }} · {{ task.driverPhone }}</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">扫码认定</text>
+          <text class="info-value">{{ task.confirmedAt == '' ? '-' : task.confirmedAt }}</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">实际出发</text>
+          <text class="info-value">{{ task.actualStartTime == '' ? '-' : task.actualStartTime }}</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">实际结束</text>
+          <text class="info-value">{{ task.actualEndTime == '' ? '-' : task.actualEndTime }}</text>
+        </view>
+        <view class="info-row">
+          <text class="info-label">备注</text>
+          <text class="info-value">{{ task.remark == '' ? '-' : task.remark }}</text>
+        </view>
+      </view>
+
+      <view v-if="task.status == 'RUNNING'" class="card">
+        <view class="card-head">
+          <text class="card-title">轨迹上报</text>
+          <text class="card-sub">真实场景由定位回调自动上报</text>
+        </view>
+        <text class="sim-info">模拟位置：第 {{ simIndex + 1 }} / {{ task.routePoints.length }} 个路线点</text>
+        <view class="sim-actions">
+          <button class="sim-btn" size="mini" @click="reportNext">正常行驶 1 点</button>
+          <button class="sim-btn warn" size="mini" @click="reportDeviation">模拟偏离 3 点</button>
+          <button class="sim-btn plain" size="mini" @click="reportRealtime">上报手机定位</button>
+        </view>
+        <text v-if="trackMessage != ''" class="sim-msg">{{ trackMessage }}</text>
+      </view>
+
+      <view v-if="task.signatureUrl != ''" class="card">
+        <view class="card-head">
+          <text class="card-title">司机签名</text>
+        </view>
+        <image class="sign-image" :src="signatureFullUrl" mode="aspectFit"></image>
+      </view>
+
+      <view class="action-bar">
+        <button v-if="task.status == 'ASSIGNED'" class="action-btn" type="primary" @click="goScan">扫码认定任务</button>
+        <button v-if="task.status == 'CONFIRMED'" class="action-btn" type="primary" @click="startTask">开始任务（启动跟踪）</button>
+        <button v-if="task.status == 'RUNNING'" class="action-btn" type="primary" @click="goSignature">结束任务并签名</button>
+        <button v-if="task.status == 'COMPLETED'" class="action-btn done" @click="backToList">任务已完成 · 返回列表</button>
+        <button v-if="task.status == 'CANCELLED'" class="action-btn done" @click="backToList">任务已取消 · 返回列表</button>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { getJson, postJson, toastError, errText } from '@/utils/request'
+import { getBaseUrl } from '@/utils/config'
+import { statusText, statusColor, statusBg, shortTime, hourMinute } from '@/utils/format'
+import { TaskDetail, toTaskDetail, MapPoint, TrackResult, toTrackResult } from '@/utils/types'
+
+type Step = {
+  label: string
+  done: boolean
+}
+
+function emptyDetail(): TaskDetail {
+  const d: TaskDetail = {
+    id: 0,
+    code: '',
+    status: '',
+    startTime: '',
+    endTime: '',
+    confirmedAt: '',
+    actualStartTime: '',
+    actualEndTime: '',
+    remark: '',
+    plateNo: '',
+    busModel: '',
+    busCode: '',
+    capacity: 0,
+    driverName: '',
+    driverPhone: '',
+    routeName: '',
+    routeStart: '',
+    routeEnd: '',
+    distanceM: 0,
+    durationMin: 0,
+    routePoints: [],
+    track: [],
+    alarms: [],
+    latestDistance: 0,
+    latestTime: '',
+    latestSpeed: 0,
+    signatureUrl: ''
+  }
+  return d
+}
+
+const taskId = ref<number>(0)
+const task = ref<TaskDetail>(emptyDetail())
+const loaded = ref<boolean>(false)
+const initialCenter: MapPoint = { latitude: 26.03, longitude: 119.2 }
+const center = ref<MapPoint>(initialCenter)
+// map 组件的属性只认 uni-app x 内置的 Polyline / Marker / LocationObject，不能用自定义同构类型
+const polylines = ref<Polyline[]>([])
+const markers = ref<Marker[]>([])
+const includePoints = ref<LocationObject[]>([])
+const steps = ref<Step[]>([])
+const simIndex = ref<number>(0)
+const trackMessage = ref<string>('')
+const signatureFullUrl = ref<string>('')
+
+const badgeText = (status: string): string => statusText(status)
+const badgeColor = (status: string): string => statusColor(status)
+const badgeBg = (status: string): string => statusBg(status)
+// 模板里不能直接调用 import 进来的函数，包一层本地函数给模板用
+const shortTimeText = (v: string): string => shortTime(v)
+const hmText = (v: string): string => hourMinute(v)
+
+/** 根据状态刷新步骤条 */
+const buildSteps = (status: string) => {
+  const reached = (s: string): boolean => {
+    if (status == 'ASSIGNED') return s == 'ASSIGNED'
+    if (status == 'CONFIRMED') return s == 'ASSIGNED' || s == 'CONFIRMED'
+    if (status == 'RUNNING') return s != 'COMPLETED'
+    return true
+  }
+  const s1: Step = { label: '待认定', done: reached('ASSIGNED') }
+  const s2: Step = { label: '已认定', done: reached('CONFIRMED') }
+  const s3: Step = { label: '进行中', done: reached('RUNNING') }
+  const s4: Step = { label: '已完成', done: status == 'COMPLETED' }
+  steps.value = [s1, s2, s3, s4]
+}
+
+/** 画规划路线 + 实际轨迹 + 起点/终点/当前位置标记 */
+const drawMap = (d: TaskDetail) => {
+  /******** 规划路线 ********/
+  const lines: Polyline[] = []
+  if (d.routePoints.length > 1) {
+    const plannedPoints: LocationObject[] = []
+    for (let i = 0; i < d.routePoints.length; i++) {
+      const p: LocationObject = { latitude: d.routePoints[i].latitude, longitude: d.routePoints[i].longitude }
+      plannedPoints.push(p)
+    }
+    const planned: Polyline = { points: plannedPoints, color: '#1D4ED8', width: 6 } as Polyline
+    lines.push(planned)
+  }
+
+  /******** 实际轨迹 ********/
+  const trackPoints: MapPoint[] = []
+  for (let i = 0; i < d.track.length; i++) {
+    const tp: MapPoint = { latitude: d.track[i].lat, longitude: d.track[i].lng }
+    trackPoints.push(tp)
+  }
+  if (trackPoints.length > 1) {
+    const actualPoints: LocationObject[] = []
+    for (let i = 0; i < trackPoints.length; i++) {
+      const p: LocationObject = { latitude: trackPoints[i].latitude, longitude: trackPoints[i].longitude }
+      actualPoints.push(p)
+    }
+    const actual: Polyline = { points: actualPoints, color: '#16A34A', width: 5 } as Polyline
+    lines.push(actual)
+  }
+  polylines.value = lines
+
+  /******** 标记点 ********/
+  const marks: Marker[] = []
+  if (d.routePoints.length > 0) {
+    const first = d.routePoints[0]
+    const startMark: Marker = {
+      id: 1,
+      latitude: first.latitude,
+      longitude: first.longitude,
+      title: '起点',
+      iconPath: '/static/marker-start.png',
+      width: 26,
+      height: 26
+    } as Marker
+    marks.push(startMark)
+    const last = d.routePoints[d.routePoints.length - 1]
+    const endMark: Marker = {
+      id: 2,
+      latitude: last.latitude,
+      longitude: last.longitude,
+      title: '终点',
+      iconPath: '/static/marker-end.png',
+      width: 26,
+      height: 26
+    } as Marker
+    marks.push(endMark)
+  }
+  if (trackPoints.length > 0) {
+    const current = trackPoints[trackPoints.length - 1]
+    const currentMark: Marker = {
+      id: 3,
+      latitude: current.latitude,
+      longitude: current.longitude,
+      title: '当前位置',
+      iconPath: '/static/marker-car.png',
+      width: 28,
+      height: 28
+    } as Marker
+    marks.push(currentMark)
+    center.value = current
+  } else if (d.routePoints.length > 0) {
+    center.value = d.routePoints[0]
+  }
+  markers.value = marks
+
+  /******** 让地图自动缩放到整条路线 ********/
+  const bounds: LocationObject[] = []
+  for (let i = 0; i < d.routePoints.length; i++) {
+    const p: LocationObject = { latitude: d.routePoints[i].latitude, longitude: d.routePoints[i].longitude }
+    bounds.push(p)
+  }
+  if (trackPoints.length > 0) {
+    const tail = trackPoints[trackPoints.length - 1]
+    const tailPoint: LocationObject = { latitude: tail.latitude, longitude: tail.longitude }
+    bounds.push(tailPoint)
+  }
+  includePoints.value = bounds
+
+  simIndex.value = Math.min(d.track.length, d.routePoints.length - 1)
+}
+
+const loadDetail = () => {
+  getJson('/tasks/' + taskId.value)
+    .then((data: UTSJSONObject) => {
+      const d = toTaskDetail(data)
+      task.value = d
+      loaded.value = true
+      buildSteps(d.status)
+      drawMap(d)
+      signatureFullUrl.value = d.signatureUrl == '' ? '' : getBaseUrl() + d.signatureUrl
+    })
+    .catch((e: any | null) => {
+      toastError(errText(e))
+    })
+}
+
+onLoad((options) => {
+  // uni-app x 的 onLoad 参数是 OnLoadOptions，用 getString 取查询参数
+  const idStr = options.getString('id') ?? '0'
+  taskId.value = parseInt(idStr)
+  loadDetail()
+})
+
+const goScan = () => {
+  uni.navigateTo({ url: '/pages/scan/scan?taskId=' + taskId.value })
+}
+
+const goSignature = () => {
+  uni.navigateTo({ url: '/pages/signature/signature?taskId=' + taskId.value })
+}
+
+const backToList = () => {
+  uni.reLaunch({ url: '/pages/task/list' })
+}
+
+const startTask = () => {
+  const body = new UTSJSONObject()
+  postJson('/tasks/' + taskId.value + '/start', body)
+    .then((_data: UTSJSONObject) => {
+      uni.showToast({ title: '任务已开始', icon: 'success' })
+      loadDetail()
+    })
+    .catch((e: any | null) => {
+      toastError(errText(e))
+    })
+}
+
+/** 上报一个轨迹点 */
+const sendPoint = (lng: number, lat: number, speed: number, showResult: boolean) => {
+  const point = new UTSJSONObject()
+  point.set('lng', lng)
+  point.set('lat', lat)
+  point.set('speed', speed)
+  point.set('accuracy', 12)
+
+  const points: UTSJSONObject[] = [point]
+  const body = new UTSJSONObject()
+  body.set('points', points)
+
+  postJson('/tasks/' + taskId.value + '/track', body)
+    .then((data: UTSJSONObject) => {
+      const result: TrackResult = toTrackResult(data)
+      if (result.alarmTriggered) {
+        trackMessage.value = '已触发偏离报警：' + result.message
+      } else if (showResult) {
+        trackMessage.value = result.message + ' · 距路线 ' + result.distance.toFixed(0) + ' m'
+      }
+      loadDetail()
+    })
+    .catch((e: any | null) => {
+      toastError(errText(e))
+    })
+}
+
+/** 正常行驶：上报规划路线上的下一个点 */
+const reportNext = () => {
+  const routePoints = task.value.routePoints
+  if (routePoints.length == 0) {
+    return
+  }
+  let index = simIndex.value
+  if (index >= routePoints.length) {
+    index = routePoints.length - 1
+  }
+  const p = routePoints[index]
+  sendPoint(p.longitude, p.latitude, 36, true)
+  if (index < routePoints.length - 1) {
+    simIndex.value = index + 1
+  }
+}
+
+/** 模拟偏离：连续 3 个点横向偏移约 250 米，触发后端“连续 3 点超阈值”报警 */
+const reportDeviation = () => {
+  const routePoints = task.value.routePoints
+  if (routePoints.length == 0) {
+    return
+  }
+  let index = simIndex.value
+  if (index >= routePoints.length) {
+    index = routePoints.length - 1
+  }
+  const p = routePoints[index]
+  trackMessage.value = '正在上报 3 个偏离点...'
+  sendPoint(p.longitude + 0.0024, p.latitude + 0.0006, 30, false)
+  sendPoint(p.longitude + 0.0026, p.latitude + 0.0008, 28, false)
+  sendPoint(p.longitude + 0.0028, p.latitude + 0.0010, 26, true)
+}
+
+/** 上报手机真实定位（需要定位权限） */
+const reportRealtime = () => {
+  uni.getLocation({
+    type: 'gcj02',
+    success: (res) => {
+      sendPoint(res.longitude, res.latitude, 0, true)
+    },
+    fail: (err) => {
+      trackMessage.value = '定位失败：' + err.errMsg
+    }
+  })
+}
+</script>
+
+<style>
+.page {
+  flex: 1;
+  background-color: #f5f7fb;
+  padding: 12px 12px 110px 12px;
+}
+
+.loading-box {
+  padding: 40px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.loading-text {
+  font-size: 14px;
+  color: #64748b;
+}
+
+.head-card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.head-top {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.code {
+  font-size: 18px;
+  font-weight: bold;
+  color: #0f172a;
+}
+
+.badge {
+  padding: 3px 8px;
+  border-radius: 8px;
+}
+
+.badge-text {
+  font-size: 11px;
+}
+
+.time {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #64748b;
+}
+
+.route-name {
+  margin-top: 4px;
+  font-size: 14px;
+  color: #334155;
+}
+
+.step-row {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  margin-top: 14px;
+}
+
+.step {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex: 1;
+}
+
+.step-dot {
+  width: 22px;
+  height: 22px;
+  border-radius: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.step-num {
+  font-size: 12px;
+  font-weight: bold;
+}
+
+.step-label {
+  margin-top: 4px;
+  font-size: 11px;
+}
+
+.card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.card-head {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: bold;
+  color: #0f172a;
+}
+
+.card-sub {
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.map {
+  width: 100%;
+  height: 240px;
+  border-radius: 10px;
+}
+
+.legend {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.legend-item {
+  font-size: 11px;
+  color: #1d4ed8;
+  margin-right: 12px;
+}
+
+.legend-track {
+  color: #16a34a;
+}
+
+.legend-off {
+  font-size: 11px;
+  color: #dc2626;
+}
+
+.latest {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #475569;
+}
+
+.map-hint {
+  margin-top: 6px;
+  font-size: 10px;
+  color: #94a3b8;
+  line-height: 15px;
+}
+
+.alarm-row {
+  padding: 8px 0;
+  border-bottom-width: 1px;
+  border-bottom-style: solid;
+  border-bottom-color: #f1f5f9;
+}
+
+.alarm-msg {
+  font-size: 13px;
+  color: #b91c1c;
+}
+
+.alarm-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.info-row {
+  display: flex;
+  flex-direction: row;
+  padding: 7px 0;
+}
+
+.info-label {
+  width: 88px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.info-value {
+  flex: 1;
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.sim-info {
+  font-size: 12px;
+  color: #475569;
+  margin-bottom: 10px;
+}
+
+.sim-actions {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.sim-btn {
+  font-size: 12px;
+  background-color: #dbeafe;
+  color: #1d4ed8;
+  border-radius: 8px;
+  margin-right: 8px;
+  margin-bottom: 8px;
+}
+
+.warn {
+  background-color: #fee2e2;
+  color: #b91c1c;
+}
+
+.plain {
+  background-color: #f1f5f9;
+  color: #334155;
+}
+
+.sim-msg {
+  margin-top: 4px;
+  font-size: 12px;
+  color: #b45309;
+}
+
+.sign-image {
+  width: 100%;
+  height: 140px;
+  background-color: #f8fafc;
+  border-radius: 8px;
+}
+
+.action-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 10px 12px 16px 12px;
+  background-color: #ffffff;
+}
+
+.action-btn {
+  background-color: #1d4ed8;
+  color: #ffffff;
+  font-size: 15px;
+  border-radius: 10px;
+}
+
+.done {
+  background-color: #e2e8f0;
+  color: #334155;
+}
+</style>

@@ -1,0 +1,238 @@
+<template>
+  <view class="page">
+    <view class="card">
+      <text class="card-title">扫码认定任务</text>
+      <text class="card-desc">扫描贴在车窗上的校车二维码，系统校验二维码与任务派车是否一致；一致则任务进入“已认定”状态</text>
+      <view class="info-row">
+        <text class="info-label">任务</text>
+        <text class="info-value">{{ taskCode == '' ? '-' : taskCode }}</text>
+      </view>
+      <view class="info-row">
+        <text class="info-label">应扫车辆</text>
+        <text class="info-value">{{ plateNo == '' ? '-' : plateNo }}</text>
+      </view>
+      <view class="info-row">
+        <text class="info-label">二维码内容</text>
+        <text class="info-value">{{ busCode == '' ? '-' : 'campusbus://bus/' + busCode }}</text>
+      </view>
+    </view>
+
+    <view class="card">
+      <text class="card-title">扫码结果</text>
+      <text class="scan-result" :class="{ empty: scanResult == '' }">{{ scanResult == '' ? '尚未扫码' : scanResult }}</text>
+      <text v-if="scanType != ''" class="scan-type">码类型：{{ scanType }}</text>
+
+      <button class="main-btn" type="primary" @click="handleScan">扫 一 扫</button>
+    </view>
+
+    <view class="card">
+      <text class="card-title">手动输入（无相机时兜底）</text>
+      <input class="input" v-model="manualCode" placeholder="粘贴二维码内容，如 campusbus://bus/BUS-01XXXX" />
+      <button class="sub-btn" size="mini" @click="useManual">填入并提交</button>
+    </view>
+
+    <text v-if="message != ''" class="msg">{{ message }}</text>
+
+    <view class="tip-card">
+      <text class="tip-title">说明</text>
+      <text class="tip-item">1. uni.scanCode 仅 Android / iOS App 端可用</text>
+      <text class="tip-item">2. 首次扫码会请求相机权限，请点允许</text>
+      <text class="tip-item">3. 二维码错误时后端返回 400，并提示应扫车辆</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { getJson, postJson, toastError, errText } from '@/utils/request'
+
+const taskId = ref<number>(0)
+const taskCode = ref<string>('')
+const plateNo = ref<string>('')
+const busCode = ref<string>('')
+const scanResult = ref<string>('')
+const scanType = ref<string>('')
+const manualCode = ref<string>('')
+const message = ref<string>('')
+
+const loadTask = () => {
+  getJson('/tasks/' + taskId.value)
+    .then((data: UTSJSONObject) => {
+      taskCode.value = data.getString('code') ?? ''
+      const bus = data.getJSON('bus') ?? new UTSJSONObject()
+      plateNo.value = bus.getString('plate_no') ?? ''
+      busCode.value = bus.getString('bus_code') ?? ''
+    })
+    .catch((e: any | null) => {
+      message.value = errText(e)
+    })
+}
+
+/** 提交认定：后端会校验二维码里的车辆编码是否等于任务派车 */
+const submitConfirm = (rawCode: string) => {
+  const body = new UTSJSONObject()
+  body.set('busCode', rawCode)
+  postJson('/tasks/' + taskId.value + '/confirm', body)
+    .then((_data: UTSJSONObject) => {
+      message.value = '扫码认定成功，可以开始任务了'
+      uni.showToast({ title: '认定成功', icon: 'success' })
+      setTimeout(() => {
+        uni.navigateBack()
+      }, 800)
+    })
+    .catch((e: any | null) => {
+      message.value = errText(e)
+    })
+}
+
+const handleScan = () => {
+  uni.scanCode({
+    scanType: ['qrCode'],
+    onlyFromCamera: false,
+    success: (res: ScanCodeSuccess) => {
+      scanResult.value = res.result
+      scanType.value = res.scanType
+      submitConfirm(res.result)
+    },
+    fail: (_err: ScanCodeFail) => {
+      message.value = '扫码取消或失败，可改用下面的手动输入'
+    }
+  })
+}
+
+const useManual = () => {
+  if (manualCode.value.trim() == '') {
+    message.value = '请先粘贴二维码内容'
+    return
+  }
+  scanResult.value = manualCode.value.trim()
+  scanType.value = 'manual'
+  submitConfirm(scanResult.value)
+}
+
+/* 生命周期放到最后：UTS 编译成 Kotlin 时按声明顺序解析，不能先用后声明 */
+onLoad((options) => {
+  const idStr = options.getString('taskId') ?? '0'
+  taskId.value = parseInt(idStr)
+  if (taskId.value > 0) {
+    loadTask()
+  }
+})
+</script>
+
+<style>
+.page {
+  flex: 1;
+  background-color: #f5f7fb;
+  padding: 12px;
+}
+
+.card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: bold;
+  color: #0f172a;
+  margin-bottom: 8px;
+}
+
+.card-desc {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 18px;
+  margin-bottom: 10px;
+}
+
+.info-row {
+  display: flex;
+  flex-direction: row;
+  padding: 5px 0;
+}
+
+.info-label {
+  width: 80px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.info-value {
+  flex: 1;
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.scan-result {
+  font-size: 14px;
+  color: #0f172a;
+  margin-top: 6px;
+}
+
+.empty {
+  color: #94a3b8;
+}
+
+.scan-type {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #1d4ed8;
+}
+
+.main-btn {
+  margin-top: 14px;
+  background-color: #1d4ed8;
+  color: #ffffff;
+  border-radius: 10px;
+  font-size: 16px;
+}
+
+.sub-btn {
+  font-size: 12px;
+  background-color: #dbeafe;
+  color: #1d4ed8;
+  border-radius: 8px;
+  margin-top: 4px;
+}
+
+.input {
+  height: 42px;
+  border-width: 1px;
+  border-style: solid;
+  border-color: #e2e8f0;
+  border-radius: 10px;
+  padding-left: 12px;
+  padding-right: 12px;
+  background-color: #f8fafc;
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.msg {
+  text-align: center;
+  font-size: 13px;
+  color: #dc2626;
+  margin-bottom: 10px;
+}
+
+.tip-card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.tip-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.tip-item {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 18px;
+}
+</style>

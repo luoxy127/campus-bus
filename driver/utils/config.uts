@@ -1,0 +1,61 @@
+/**
+ * 全局配置与本地存储
+ * 说明：司机端跑在手机上，不能用 localhost 访问电脑；请把 DEFAULT_BASE_URL 改成
+ * 电脑的局域网 IP（例如 http://192.168.31.20:3001），也可以在登录页手动填写并保存。
+ * Android 模拟器访问本机请用 http://10.0.2.2:3001
+ */
+export const DEFAULT_BASE_URL = 'http://192.168.43.106:3001'
+
+export const BASE_URL_KEY = 'campus_bus_base_url'
+export const TOKEN_KEY = 'campus_bus_driver_token'
+export const USER_KEY = 'campus_bus_driver_user'
+
+export function getBaseUrl(): string {
+  const saved = uni.getStorageSync(BASE_URL_KEY) as string | null
+  if (saved == null || saved == '') {
+    return DEFAULT_BASE_URL
+  }
+  return saved
+}
+
+export function setBaseUrl(url: string): void {
+  uni.setStorageSync(BASE_URL_KEY, url)
+}
+
+export function getToken(): string {
+  const token = uni.getStorageSync(TOKEN_KEY) as string | null
+  if (token == null) {
+    return ''
+  }
+  return token
+}
+
+export function saveAuth(token: string, user: UTSJSONObject): void {
+  uni.setStorageSync(TOKEN_KEY, token)
+  uni.setStorageSync(USER_KEY, JSON.stringify(user))
+}
+
+/** 当前登录司机信息（登录接口返回的 user 节点） */
+export function getUser(): UTSJSONObject {
+  const raw = uni.getStorageSync(USER_KEY) as string | null
+  if (raw == null || raw == '') {
+    return new UTSJSONObject()
+  }
+  return JSON.parse(raw) as UTSJSONObject
+}
+
+export function getDriverName(): string {
+  const name = getUser().getString('name')
+  return name ?? '司机'
+}
+
+export function clearAuth(): void {
+  uni.removeStorageSync(TOKEN_KEY)
+  uni.removeStorageSync(USER_KEY)
+}
+
+/** 未登录（或 token 过期）时回登录页 */
+export function toLogin(): void {
+  clearAuth()
+  uni.reLaunch({ url: '/pages/login/login' })
+}

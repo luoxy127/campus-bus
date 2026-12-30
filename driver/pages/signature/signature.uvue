@@ -1,0 +1,452 @@
+<template>
+  <view class="page">
+    <view class="card">
+      <text class="card-title">任务签名确认</text>
+      <text class="card-desc">学生接送完成后由司机手写签名，签名图片上传成功后任务状态变为“已完成”，管理端可查看签名留档</text>
+      <view class="info-row">
+        <text class="info-label">任务</text>
+        <text class="info-value">{{ taskCode == '' ? '-' : taskCode }}</text>
+      </view>
+      <view class="info-row">
+        <text class="info-label">状态</text>
+        <text class="info-value">{{ statusLabel }}</text>
+      </view>
+      <button class="main-btn" type="primary" @click="openSignature">开始手写签名</button>
+      <text class="hint">点开后整屏都是签名区，签完点底部“完成签名”</text>
+    </view>
+
+    <view v-if="signatureImage != ''" class="card">
+      <text class="card-title">签名预览</text>
+      <image class="preview" :src="signatureImage" mode="aspectFit"></image>
+      <view class="action-row">
+        <button class="sub-btn" size="mini" @click="clearSignature">重新签名</button>
+        <button class="sub-btn primary" size="mini" @click="submitSignature">提交并完成任务</button>
+      </view>
+      <text v-if="message != ''" class="msg">{{ message }}</text>
+    </view>
+
+    <view class="tip-card">
+      <text class="tip-title">前置条件</text>
+      <text class="tip-item">1. 任务需处于“进行中”状态</text>
+      <text class="tip-item">2. 签名用 2D Canvas 自绘，不依赖第三方插件</text>
+      <text class="tip-item">3. 签名以 base64 上传，后端存为 PNG 并返回访问地址</text>
+    </view>
+
+    <!-- 全屏签名区：画布铺满整屏，所以触点坐标就是画布坐标 -->
+    <view v-if="padVisible" class="pad-layer" :style="{ width: cw + 'px', height: (ch + 92) + 'px' }">
+      <canvas class="pad-canvas" :id="canvasId" type="2d" :width="cw" :height="ch"
+        :style="{ width: cw + 'px', height: ch + 'px' }" :disable-scroll="true"
+        @touchstart.stop.prevent="onTouchStart" @touchmove.stop.prevent="onTouchMove"
+        @touchend.stop.prevent="onTouchEnd" @touchcancel.stop.prevent="onTouchEnd"></canvas>
+      <text class="pad-debug">{{ debugText }}</text>
+      <view class="pad-bar">
+        <view class="pad-btn" @tap="clearPad">
+          <text class="pad-btn-text">清空</text>
+        </view>
+        <view class="pad-btn" @tap="closePad">
+          <text class="pad-btn-text">取消</text>
+        </view>
+        <view class="pad-btn pad-primary" @tap="savePad">
+          <text class="pad-btn-text pad-primary-text">完成签名</text>
+        </view>
+      </view>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { getJson, postJson, errText } from '@/utils/request'
+import { statusText } from '@/utils/format'
+
+const taskId = ref<number>(0)
+const taskCode = ref<string>('')
+const statusLabel = ref<string>('-')
+const padVisible = ref<boolean>(false)
+const signatureImage = ref<string>('')
+const message = ref<string>('')
+
+const canvasId = 'signPad'
+const cw = ref<number>(300)
+const ch = ref<number>(420)
+const debugText = ref<string>('初始化中')
+const hasInk = ref<boolean>(false)
+
+let c2d: CanvasRenderingContext2D | null = null
+let padEl: UniCanvasElement | null = null
+let padCtx: CanvasContext | null = null
+let dpr = 2
+let lastX = 0
+let lastY = 0
+let drawing = false
+let pointCount = 0
+
+/* ---------- 画布 ---------- */
+
+const refreshDebug = () => {
+  const ready = c2d == null ? '未就绪' : '就绪'
+  debugText.value = cw.value + '×' + ch.value + ' · 画布 ' + ready + ' · 落点 ' + pointCount + (padEl == null ? '' : ' · 元素 有')
+}
+
+const applyDpr = () => {
+  if (c2d == null || padEl == null) return
+  padEl!.width = Math.round(cw.value * dpr)
+  padEl!.height = Math.round(ch.value * dpr)
+  c2d!.setTransform(dpr, 0, 0, dpr, 0, 0)
+  // uni-app x 的 2D 上下文没有 setLineCap 方法，线帽是属性
+  c2d!.lineCap = 'round'
+  c2d!.lineWidth = 3
+  c2d!.strokeStyle = '#111111'
+}
+
+const bindElement = (el: UniCanvasElement) => {
+  padEl = el
+  const target = el.getContext('2d')
+  if (target == null) {
+    message.value = '画布上下文获取失败'
+    refreshDebug()
+    return
+  }
+  c2d = target
+  applyDpr()
+  refreshDebug()
+}
+
+const initPad = () => {
+  const info = uni.getWindowInfo()
+  const ratio = info.pixelRatio
+  dpr = ratio > 0 ? ratio : 2
+  cw.value = info.windowWidth
+  ch.value = info.windowHeight - 92
+  c2d = null
+  padEl = null
+  padCtx = null
+  hasInk.value = false
+  pointCount = 0
+  refreshDebug()
+  nextTick(() => {
+    const el = uni.getElementById(canvasId)
+    if (el != null) {
+      bindElement(el as UniCanvasElement)
+      return
+    }
+    // 兜底：走 createCanvasContextAsync 拿 context
+    uni.createCanvasContextAsync({
+      id: canvasId,
+      component: getCurrentInstance() == null ? null : getCurrentInstance()!.proxy,
+      success: (context: CanvasContext) => {
+        padCtx = context
+        const target = context.getContext('2d')
+        if (target == null || target.canvas == null) {
+          refreshDebug()
+          return
+        }
+        padEl = target.canvas
+        c2d = target
+        applyDpr()
+        refreshDebug()
+      },
+      fail: (_e: UniError) => {
+        refreshDebug()
+      }
+    })
+  })
+}
+
+const clearPad = () => {
+  if (c2d != null) {
+    c2d!.clearRect(0, 0, cw.value, ch.value)
+  }
+  hasInk.value = false
+  pointCount = 0
+  refreshDebug()
+}
+
+const closePad = () => {
+  padVisible.value = false
+}
+
+const openSignature = () => {
+  message.value = ''
+  padVisible.value = true
+  initPad()
+}
+
+const onTouchStart = (e: UniTouchEvent) => {
+  if (c2d == null) {
+    message.value = '画布还没就绪，稍等 1 秒再写'
+    return
+  }
+  const t = e.touches[0]
+  lastX = t.clientX
+  lastY = t.clientY
+  drawing = true
+  hasInk.value = true
+  pointCount = pointCount + 1
+  c2d!.beginPath()
+  c2d!.moveTo(lastX, lastY)
+  c2d!.lineTo(lastX + 0.6, lastY + 0.6)
+  c2d!.stroke()
+  refreshDebug()
+}
+
+const onTouchMove = (e: UniTouchEvent) => {
+  if (!drawing || c2d == null) return
+  const t = e.touches[0]
+  const x = t.clientX
+  const y = t.clientY
+  c2d!.beginPath()
+  c2d!.moveTo(lastX, lastY)
+  c2d!.lineTo(x, y)
+  c2d!.stroke()
+  lastX = x
+  lastY = y
+  pointCount = pointCount + 1
+  if (pointCount % 12 == 0) refreshDebug()
+}
+
+const onTouchEnd = () => {
+  drawing = false
+  refreshDebug()
+}
+
+const savePad = () => {
+  if (c2d == null) {
+    message.value = '画布未就绪，请关掉重开签名板'
+    return
+  }
+  if (!hasInk.value) {
+    message.value = '请先手写签名'
+    return
+  }
+  let dataUrl = ''
+  if (padEl != null) {
+    dataUrl = padEl!.toDataURL('image/png', 1)
+  }
+  if (dataUrl == '' && padCtx != null) {
+    dataUrl = padCtx!.toDataURL()
+  }
+  if (dataUrl == '') {
+    message.value = '签名图片导出失败'
+    return
+  }
+  signatureImage.value = dataUrl
+  padVisible.value = false
+  message.value = ''
+}
+
+/* ---------- 业务 ---------- */
+
+const loadTask = () => {
+  getJson('/tasks/' + taskId.value)
+    .then((data: UTSJSONObject) => {
+      taskCode.value = data.getString('code') ?? ''
+      statusLabel.value = statusText(data.getString('status') ?? '')
+    })
+    .catch((e: any | null) => {
+      message.value = errText(e)
+    })
+}
+
+const clearSignature = () => {
+  signatureImage.value = ''
+  message.value = ''
+}
+
+const submitSignature = () => {
+  if (signatureImage.value == '') {
+    message.value = '请先完成手写签名'
+    return
+  }
+  message.value = '提交中...'
+  const body = new UTSJSONObject()
+  body.set('image', signatureImage.value)
+  postJson('/tasks/' + taskId.value + '/signature', body)
+    .then((_data: UTSJSONObject) => {
+      message.value = '签名已提交，任务已完成'
+      uni.showToast({ title: '任务已完成', icon: 'success' })
+      setTimeout(() => {
+        uni.reLaunch({ url: '/pages/task/list' })
+      }, 900)
+    })
+    .catch((e: any | null) => {
+      message.value = errText(e)
+    })
+}
+
+/* 生命周期放到最后：UTS 编译成 Kotlin 时按声明顺序解析，不能先用后声明 */
+onLoad((options) => {
+  const idStr = options.getString('taskId') ?? '0'
+  taskId.value = parseInt(idStr)
+  if (taskId.value > 0) {
+    loadTask()
+  }
+})
+</script>
+
+<style>
+.page {
+  flex: 1;
+  background-color: #f5f7fb;
+  padding: 12px;
+}
+
+.card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.card-title {
+  font-size: 15px;
+  font-weight: bold;
+  color: #0f172a;
+  margin-bottom: 8px;
+}
+
+.card-desc {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 18px;
+  margin-bottom: 10px;
+}
+
+.info-row {
+  display: flex;
+  flex-direction: row;
+  padding: 5px 0;
+}
+
+.info-label {
+  width: 70px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.info-value {
+  flex: 1;
+  font-size: 13px;
+  color: #1e293b;
+}
+
+.main-btn {
+  margin-top: 12px;
+  background-color: #1d4ed8;
+  color: #ffffff;
+  border-radius: 10px;
+  font-size: 15px;
+}
+
+.sub-btn {
+  font-size: 12px;
+  background-color: #f1f5f9;
+  color: #334155;
+  border-radius: 8px;
+}
+
+.primary {
+  background-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.hint {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #94a3b8;
+}
+
+.preview {
+  width: 100%;
+  height: 150px;
+  background-color: #f8fafc;
+  border-radius: 8px;
+}
+
+.action-row {
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.msg {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 12px;
+  color: #b45309;
+}
+
+.tip-card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.tip-title {
+  font-size: 13px;
+  font-weight: bold;
+  color: #334155;
+  margin-bottom: 6px;
+}
+
+.tip-item {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 18px;
+}
+
+/* ---------- 签名板 ---------- */
+
+.pad-layer {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 9000;
+  flex-direction: column;
+  background-color: #ffffff;
+}
+
+.pad-canvas {
+  background-color: #ffffff;
+}
+
+.pad-debug {
+  height: 16px;
+  font-size: 10px;
+  color: #94a3b8;
+  padding-left: 8px;
+}
+
+.pad-bar {
+  flex-direction: row;
+  height: 52px;
+  align-items: center;
+  padding-left: 12px;
+  padding-right: 12px;
+  background-color: #f8fafc;
+}
+
+.pad-btn {
+  flex: 1;
+  height: 38px;
+  margin-right: 10px;
+  border-radius: 10px;
+  background-color: #f1f5f9;
+  align-items: center;
+  justify-content: center;
+}
+
+.pad-primary {
+  background-color: #1d4ed8;
+}
+
+.pad-btn-text {
+  font-size: 14px;
+  color: #334155;
+}
+
+.pad-primary-text {
+  color: #ffffff;
+  font-weight: bold;
+}
+</style>

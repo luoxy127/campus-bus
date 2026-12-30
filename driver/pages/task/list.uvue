@@ -1,0 +1,362 @@
+<template>
+  <view class="page">
+    <view class="head">
+      <view class="head-row">
+        <view>
+          <text class="head-title">我的接送任务</text>
+          <text class="head-sub">{{ driverName }} · 共 {{ total }} 个任务</text>
+        </view>
+        <view class="head-actions">
+          <text class="head-btn" @click="goAi">AI 查询</text>
+          <text class="head-btn" @click="logout">退出</text>
+        </view>
+      </view>
+    </view>
+
+    <scroll-view class="chips" :scroll-x="true" :show-scrollbar="false">
+      <view class="chips-inner">
+        <view v-for="(chip, index) in chips" :key="index" class="chip"
+          :class="{ 'chip-on': filterStatus == chip.value }" @click="switchFilter(chip.value)">
+          <text class="chip-text" :class="{ 'chip-text-on': filterStatus == chip.value }">{{ chip.label }}</text>
+        </view>
+      </view>
+    </scroll-view>
+
+    <view class="list">
+      <view v-for="(item, index) in shownList" :key="item.id" class="card" @click="goDetail(item.id)">
+        <view class="card-top">
+          <text class="code">{{ item.code }}</text>
+          <view class="badge" :style="{ backgroundColor: badgeBg(item.status) }">
+            <text class="badge-text" :style="{ color: badgeColor(item.status) }">{{ badgeText(item.status) }}</text>
+          </view>
+        </view>
+
+        <text class="route">{{ item.routeName }}</text>
+
+        <view class="meta-row">
+          <text class="meta">{{ shortTimeText(item.startTime) }} → {{ hmText(item.endTime) }}</text>
+          <text class="meta">{{ item.plateNo }} · {{ item.busModel }}</text>
+        </view>
+
+        <view v-if="item.pendingAlarms > 0" class="alarm-tip">
+          <text class="alarm-text">存在 {{ item.pendingAlarms }} 条未处理偏离报警</text>
+        </view>
+
+        <view class="card-actions">
+          <button v-if="item.status == 'ASSIGNED'" class="mini-btn primary" size="mini"
+            @click.stop="goScan(item.id)">扫码认定</button>
+          <button v-else class="mini-btn" size="mini" @click.stop="goDetail(item.id)">查看详情</button>
+        </view>
+      </view>
+
+      <view v-if="!loading && shownList.length == 0" class="empty">
+        <text class="empty-text">暂无任务</text>
+        <text class="empty-hint">下拉刷新，或联系管理员在后台派单</text>
+      </view>
+
+      <view v-if="loading" class="empty">
+        <text class="empty-hint">加载中...</text>
+      </view>
+    </view>
+
+    <view class="footer">
+      <text class="footer-refresh" @click="loadTasks">刷新任务</text>
+    </view>
+  </view>
+</template>
+
+<script setup lang="uts">
+import { getJson, toastError, errText } from '@/utils/request'
+import { getDriverName, getToken } from '@/utils/config'
+import { statusText, statusColor, statusBg, shortTime, hourMinute } from '@/utils/format'
+import { TaskItem, toTaskItem } from '@/utils/types'
+
+type Chip = {
+  label: string
+  value: string
+}
+
+const chips: Chip[] = [
+  { label: '全部', value: '' },
+  { label: '待认定', value: 'ASSIGNED' },
+  { label: '已认定', value: 'CONFIRMED' },
+  { label: '进行中', value: 'RUNNING' },
+  { label: '已完成', value: 'COMPLETED' }
+]
+
+const driverName = ref<string>(getDriverName())
+const allList = ref<TaskItem[]>([])
+const shownList = ref<TaskItem[]>([])
+const filterStatus = ref<string>('')
+const total = ref<number>(0)
+const loading = ref<boolean>(false)
+
+const badgeText = (status: string): string => statusText(status)
+const badgeColor = (status: string): string => statusColor(status)
+const badgeBg = (status: string): string => statusBg(status)
+// 模板里不能直接调用 import 进来的函数，包一层本地函数给模板用
+const shortTimeText = (v: string): string => shortTime(v)
+const hmText = (v: string): string => hourMinute(v)
+
+const applyFilter = () => {
+  if (filterStatus.value == '') {
+    shownList.value = allList.value
+    return
+  }
+  const result: TaskItem[] = []
+  for (let i = 0; i < allList.value.length; i++) {
+    if (allList.value[i].status == filterStatus.value) {
+      result.push(allList.value[i])
+    }
+  }
+  shownList.value = result
+}
+
+const switchFilter = (value: string) => {
+  filterStatus.value = value
+  applyFilter()
+}
+
+const loadTasks = () => {
+  if (getToken() == '') {
+    uni.reLaunch({ url: '/pages/login/login' })
+    return
+  }
+  loading.value = true
+  getJson('/tasks/my')
+    .then((data: UTSJSONObject) => {
+      loading.value = false
+      const raw = data.getArray<UTSJSONObject>('list') ?? []
+      const items: TaskItem[] = []
+      for (let i = 0; i < raw.length; i++) {
+        items.push(toTaskItem(raw[i]))
+      }
+      allList.value = items
+      total.value = data.getNumber('total') ?? items.length
+      driverName.value = getDriverName()
+      applyFilter()
+    })
+    .catch((e: any | null) => {
+      loading.value = false
+      toastError(errText(e))
+    })
+}
+
+onShow(() => {
+  loadTasks()
+})
+
+const goDetail = (id: number) => {
+  uni.navigateTo({ url: '/pages/task/detail?id=' + id })
+}
+
+const goScan = (id: number) => {
+  uni.navigateTo({ url: '/pages/scan/scan?taskId=' + id })
+}
+
+const goAi = () => {
+  uni.navigateTo({ url: '/pages/ai/ai' })
+}
+
+const logout = () => {
+  uni.showModal({
+    title: '退出登录',
+    content: '确定要退出当前司机账号吗？',
+    success: (res) => {
+      if (res.confirm) {
+        uni.removeStorageSync('campus_bus_driver_token')
+        uni.removeStorageSync('campus_bus_driver_user')
+        uni.reLaunch({ url: '/pages/login/login' })
+      }
+    }
+  })
+}
+</script>
+
+<style>
+.page {
+  flex: 1;
+  background-color: #f5f7fb;
+  padding-bottom: 40px;
+}
+
+.head {
+  background-color: #1d4ed8;
+  padding: 16px;
+}
+
+.head-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.head-title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.head-sub {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #dbeafe;
+}
+
+.head-actions {
+  display: flex;
+  flex-direction: row;
+}
+
+.head-btn {
+  margin-left: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: #1d4ed8;
+  background-color: #ffffff;
+  border-radius: 8px;
+}
+
+.chips {
+  background-color: #ffffff;
+  white-space: nowrap;
+}
+
+.chips-inner {
+  display: flex;
+  flex-direction: row;
+  padding: 10px 12px;
+}
+
+.chip {
+  padding: 6px 12px;
+  margin-right: 8px;
+  border-radius: 16px;
+  background-color: #f1f5f9;
+}
+
+.chip-on {
+  background-color: #1d4ed8;
+}
+
+.chip-text {
+  font-size: 13px;
+  color: #475569;
+}
+
+.chip-text-on {
+  color: #ffffff;
+}
+
+.list {
+  padding: 12px;
+}
+
+.card {
+  background-color: #ffffff;
+  border-radius: 14px;
+  padding: 14px;
+  margin-bottom: 12px;
+}
+
+.card-top {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.code {
+  font-size: 15px;
+  font-weight: bold;
+  color: #0f172a;
+}
+
+.badge {
+  padding: 3px 8px;
+  border-radius: 8px;
+}
+
+.badge-text {
+  font-size: 11px;
+}
+
+.route {
+  margin-top: 8px;
+  font-size: 14px;
+  color: #334155;
+}
+
+.meta-row {
+  margin-top: 6px;
+}
+
+.meta {
+  font-size: 12px;
+  color: #64748b;
+  line-height: 18px;
+}
+
+.alarm-tip {
+  margin-top: 8px;
+  background-color: #fef2f2;
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+
+.alarm-text {
+  font-size: 12px;
+  color: #b91c1c;
+}
+
+.card-actions {
+  display: flex;
+  flex-direction: row;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+.mini-btn {
+  font-size: 12px;
+  background-color: #f1f5f9;
+  color: #334155;
+  border-radius: 8px;
+}
+
+.primary {
+  background-color: #1d4ed8;
+  color: #ffffff;
+}
+
+.empty {
+  padding: 30px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.empty-text {
+  font-size: 14px;
+  color: #64748b;
+}
+
+.empty-hint {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.footer {
+  padding: 0 12px;
+}
+
+.footer-refresh {
+  text-align: center;
+  padding: 10px;
+  font-size: 13px;
+  color: #1d4ed8;
+  background-color: #ffffff;
+  border-radius: 12px;
+}
+</style>

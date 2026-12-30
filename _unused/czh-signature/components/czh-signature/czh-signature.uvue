@@ -1,0 +1,1538 @@
+<template>
+	<view v-if="visibleSync" class="sign-overlay" :style="overlayStyle" @touchmove.stop.prevent>
+		<view class="sign-stage" :style="stageStyle">
+			<view v-if="annotation" class="nav">
+				<view class="nav-left">
+					<view class="nav-icon-btn" @tap="close">
+						<image class="nav-icon-img nav-icon-img-close" src="../../static/icon-cross.png" mode="aspectFit"></image>
+					</view>
+				</view>
+				<view class="nav-actions">
+					<view class="nav-icon-btn mr-3" @tap="showCustomPopup = true">
+						<view class="ink-dot" :style="{backgroundColor: strokeStyle}"></view>
+					</view>
+					<view class="nav-icon-btn mr-3" @tap="save">
+						<image class="nav-icon-img" src="../../static/icon-download.png" mode="aspectFit"></image>
+					</view>
+					<view class="nav-icon-btn mr-3" @tap="drawRevoke">
+						<image class="nav-icon-img" src="../../static/icon-revoke.png" mode="aspectFit"></image>
+					</view>
+					<view class="nav-icon-btn" @tap="clear">
+						<image class="nav-icon-img" src="../../static/icon-clear.png" mode="aspectFit"></image>
+					</view>
+				</view>
+			</view>
+			<template v-else>
+				<view class="sign-header" :style="{height: headerHeight + 'px'}">
+					<view class="sign-return" @tap="close">
+						<image class="sign-icon" src="../../static/close.png"></image>
+						<text class="sign-return-text">取消</text>
+					</view>
+					<text class="sign-title">电子签名</text>
+					<view class="sign-turn" @tap="toggleDirection">
+						<image class="sign-turn-icon" src="../../static/turn.png"></image>
+						<text class="sign-accent">{{ landscape ? '竖屏' : '横屏' }}</text>
+					</view>
+				</view>
+				<view class="sign-paper" :style="paperStyle">
+					<view v-if="!hasInk" class="sign-hint">
+						<image class="sign-hint-icon" src="../../static/signature.png"></image>
+						<text class="sign-hint-text">请在此处签名</text>
+					</view>
+					<view class="sign-baseline"></view>
+				</view>
+				<view class="sign-tools" :style="{height: toolsHeight + 'px', paddingLeft: inset + 'px', paddingRight: inset + 'px'}">
+					<view class="sign-tool" @tap="showCustomPopup = true">
+						<view class="ink-dot" :style="{backgroundColor: strokeStyle}"></view>
+						<text class="sign-tool-text">画笔</text>
+					</view>
+					<view class="sign-separator"></view>
+					<view class="sign-tool" :class="{'sign-muted': !hasInk}" @tap="drawRevoke">
+						<image class="sign-icon" src="../../static/undo.png"></image>
+						<text class="sign-tool-text">撤销</text>
+					</view>
+					<view class="sign-tool" :class="{'sign-muted': !hasInk}" @tap="clear">
+						<image class="sign-icon" src="../../static/erase.png"></image>
+						<text class="sign-tool-text">重签</text>
+					</view>
+					<view class="sign-tool" @tap="exportSignature('preview')">
+						<image class="sign-icon" src="../../static/preview.png"></image>
+						<text class="sign-tool-text">预览</text>
+					</view>
+					<view class="sign-tool" @tap="save">
+						<image class="sign-icon" src="../../static/save.png"></image>
+						<text class="sign-tool-text">保存</text>
+					</view>
+					<view v-if="stageWidth > 440" class="sign-space"></view>
+					<view class="sign-primary" :class="{'sign-compact': stageWidth < 365}" @tap="exportSignature('finish')">
+						<image v-if="stageWidth > 410" class="sign-check" src="../../static/check.png"></image>
+						<text class="sign-primary-text">{{ stageWidth < 365 ? '完成' : '完成签名' }}</text>
+					</view>
+				</view>
+			</template>
+		</view>
+		<!-- 画布自身不做 CSS 旋转，横签时只变换绘图坐标系。 -->
+		<!-- #ifdef WEB -->
+		<canvas :id="canvasId" class="sign-canvas" :style="canvasStyle"
+			@pointerdown.prevent="pointerStart" @pointermove.prevent="pointerMove" @pointerup="end" @pointerleave="end" @pointercancel="end"></canvas>
+		<!-- #endif -->
+		<!-- #ifndef WEB -->
+		<canvas :id="canvasId" class="sign-canvas" type="2d" :width="physicalWidth" :height="physicalHeight" :style="canvasStyle"
+			@touchstart.stop.prevent="start" @touchmove.stop.prevent="move" @touchend.stop.prevent="end"
+			@touchcancel.stop.prevent="end" :disable-scroll="true"></canvas>
+		<!-- #endif -->
+		<canvas v-if="exporting" :id="canvasId + '-export'" class="sign-export" type="2d" :width="canvasw" :height="canvash"
+			:style="{width: canvasw + 'px', height: canvash + 'px'}"></canvas>
+		<view v-if="showCustomPopup || signImage != '' || isSaving" class="sign-modal" :style="stageStyle" @tap="dismissPopup">
+			<view v-if="isSaving" class="saving-box">
+				<text class="saving-text">正在生成图片…</text>
+			</view>
+			<view v-else-if="showCustomPopup" class="sign-dialog" :style="{width: pickerWidth + 'px'}" @tap.stop>
+				<view class="sign-dialog-head">
+					<text class="sign-subtitle">画笔设置</text>
+					<text class="sign-accent" @tap="dismissPopup">确定</text>
+				</view>
+				<view class="ink-row" v-for="(row, i) in colorArr" :key="i">
+					<view v-for="color in row" :key="color" class="ink-cell" @tap="changeStrokeStyle(color)"
+						:class="{'ink-active': color == strokeStyle}" :style="{height: colorSize + 'px', width: colorSize + 'px'}">
+						<view class="ink-swatch" :style="{backgroundColor: color}"></view>
+					</view>
+				</view>
+				<view class="ink-width">
+					<text class="sign-return-text">粗细</text>
+					<slider class="ink-slider" :min="1" :max="20" :block-size="18" activeColor="#098878" block-color="#098878"
+						:value="setLineWidth" @change="changeLineWidth" />
+					<text class="ink-value">{{ setLineWidth }} px</text>
+				</view>
+			</view>
+			<view v-else class="sign-dialog" :style="{width: Math.min(stageWidth - 32, 640) + 'px'}" @tap.stop>
+				<text class="sign-subtitle">签名预览</text>
+				<image class="sign-result" :style="{height: Math.min(stageHeight - 148, 380) + 'px'}" :src="signImage" mode="aspectFit"></image>
+				<view class="sign-preview-actions">
+					<text class="sign-return-text" @tap="dismissPopup">继续书写</text>
+					<view class="sign-primary" @tap="finish(signImage)">
+						<text class="sign-primary-text">完成签名</text>
+					</view>
+				</view>
+			</view>
+		</view>
+	</view>
+</template>
+
+<script setup lang="uts">
+	type TouchPoint = {
+		x : number,
+		y : number
+	}
+	type DrawLine = {
+		startX : number,
+		startY : number,
+		endX : number,
+		endY : number,
+		color : string,
+		lineWidth : number
+	}
+	type DrawStroke = {
+		lines : DrawLine[]
+	}
+
+	const props = defineProps({
+		mode: { type: String, default: 'auto' },
+		orientation: { type: String, default: 'auto' },
+		strokeStyle: { type: String, default: '' },
+		lineWidth: { type: Number, default: 0 },
+		openSmooth: { type: Boolean, default: true },
+		visible: {
+			type: Boolean,
+			default: false
+		},
+		scrollHeight: {
+			type: Number,
+			default: 0
+		},
+		contentElementId: {
+			type: String,
+			default: ''
+		},
+		// H5/小程序端无元素截图能力，保存时用该文本在画布上重绘题目内容（App 端走 contentElementId 真实截图，忽略该属性）
+		contentText: {
+			type: String,
+			default: ''
+		},
+		bgColor: {
+			type: String,
+			default: '#ffffff'
+		}
+	});
+	const emit = defineEmits(['close', 'save', 'finish', 'orientationChange']);
+
+	// 缓存组件实例：异步回调中 getCurrentInstance() 取不到实例，
+	// 小程序端查询/获取自定义组件内的 canvas 节点必须依赖组件实例做作用域限定
+	const instance = getCurrentInstance()!;
+	const componentInstance = instance.proxy;
+	const canvasId = 'czh-signature-' + instance.uid;
+	const annotation = computed(() => props.mode == 'annotation' || (props.mode == 'auto' &&
+		(props.contentElementId != '' || props.contentText != '' || props.scrollHeight > 0)));
+
+	const visibleSync = ref(false);
+	const signImage = ref('');
+	const hasInk = ref(false);
+	const drawHistory = shallowRef([] as DrawStroke[]);
+	const strokeStyle = ref("#000000");
+	const setLineWidth = ref(3);
+	const showCustomPopup = ref(false);
+	const isSaving = ref(false);
+	const exporting = ref(false);
+	const colorArr = ref([
+		['#000000', '#111111', '#222222', '#333333', '#444444', '#666666', '#999999', '#CCCCCC', '#EEEEEE', '#FFFFFF'],
+		['#ff0000', '#ff0033', '#cc3300', '#cc6600', '#ff9933', '#ff9966', '#ff9999', '#ff99ff', '#9966ff', '#cc33ff'],
+		['#663300', '#996600', '#996633', '#cc9900', '#a58800', '#993333', '#800000', '#ffff99', '#ffffcc', '#ffcccc']
+	]);
+	const ctx = shallowRef(null as CanvasRenderingContext2D | null);
+	const canvasContext = shallowRef(null as CanvasContext | null);
+	const canvas = shallowRef(null as UniCanvasElement | null);
+	const navHeight = ref(45);
+	const windowInfo = shallowRef(uni.getWindowInfo());
+	const pixelRatio = computed(() => windowInfo.value.pixelRatio || 1);
+	const direction = ref(props.orientation);
+	const vpLeft = computed((): number => {
+		if (annotation.value) return 0;
+		return windowInfo.value.safeAreaInsets.left;
+	});
+	const vpTop = computed((): number => {
+		if (annotation.value) return 0;
+		const info = windowInfo.value;
+		const safe = info.safeAreaInsets;
+		let top = Math.max(info.statusBarHeight, safe.top);
+		// #ifdef MP-WEIXIN
+		top = Math.max(top, uni.getMenuButtonBoundingClientRect().bottom + 4);
+		// #endif
+		return top;
+	});
+	const vpWidth = computed((): number => {
+		const info = windowInfo.value;
+		if (annotation.value) return info.windowWidth;
+		const safe = info.safeAreaInsets;
+		return info.windowWidth - safe.left - safe.right;
+	});
+	const vpHeight = computed((): number => {
+		const info = windowInfo.value;
+		if (annotation.value) {
+			const maxHeight = info.safeArea.height - 44;
+			return props.scrollHeight > 0 ? Math.min(props.scrollHeight, maxHeight) : maxHeight;
+		}
+		const safe = info.safeAreaInsets;
+		let top = Math.max(info.statusBarHeight, safe.top);
+		// #ifdef MP-WEIXIN
+		top = Math.max(top, uni.getMenuButtonBoundingClientRect().bottom + 4);
+		// #endif
+		return info.windowHeight - top - safe.bottom;
+	});
+	const wide = computed(() => vpWidth.value > vpHeight.value);
+	const landscape = computed(() => direction.value == 'auto' ? wide.value : direction.value == 'landscape' || direction.value == 'abeam');
+	const rotated = computed(() => !annotation.value && landscape.value && !wide.value);
+	const stageHeight = computed(() => rotated.value ? vpWidth.value : vpHeight.value);
+	const stageWidth = computed(() => {
+		if (annotation.value) return vpWidth.value;
+		if (rotated.value) return vpHeight.value;
+		if (wide.value && !landscape.value) return Math.min(vpWidth.value, Math.max(310, Math.round(vpHeight.value * 0.65)));
+		return Math.min(vpWidth.value, 1200);
+	});
+	const headerHeight = computed(() => stageHeight.value < 460 ? 46 : 58);
+	const toolsHeight = computed(() => stageHeight.value < 460 ? 64 : 80);
+	const inset = computed(() => annotation.value ? 0 : (stageWidth.value > 700 ? 24 : 12));
+	const canvasTop = computed(() => annotation.value ? navHeight.value : headerHeight.value + 1);
+	const canvasw = computed(() => Math.max(1, stageWidth.value - 2 * inset.value));
+	const canvash = computed(() => Math.max(1, stageHeight.value - canvasTop.value - (annotation.value ? 0 : toolsHeight.value + 1)));
+	const physicalWidth = computed(() => rotated.value ? canvash.value : canvasw.value);
+	const physicalHeight = computed(() => rotated.value ? canvasw.value : canvash.value);
+	const overlayStyle = computed(() => ({
+		top: annotation.value ? (windowInfo.value.statusBarHeight + 44) + 'px' : '0px',
+		height: (annotation.value ? stageHeight.value : windowInfo.value.windowHeight) + 'px',
+		backgroundColor: annotation.value ? 'transparent' : '#edf5f3'
+	}));
+	const stageStyle = computed(() => ({
+		left: (vpLeft.value + (vpWidth.value - stageWidth.value) / 2) + 'px',
+		top: (vpTop.value + (vpHeight.value - stageHeight.value) / 2) + 'px',
+		width: stageWidth.value + 'px', height: stageHeight.value + 'px',
+		transform: rotated.value ? 'rotate(90deg)' : 'rotate(0deg)'
+	}));
+	const paperStyle = computed(() => ({
+		width: (canvasw.value + 2) + 'px', height: (canvash.value + 2) + 'px',
+		backgroundColor: props.bgColor == 'transparent' ? '#ffffff' : props.bgColor
+	}));
+	const canvasStyle = computed(() => ({
+		left: (vpLeft.value + (rotated.value ? toolsHeight.value + 1 : (vpWidth.value - canvasw.value) / 2)) + 'px',
+		top: (vpTop.value + (rotated.value ? inset.value : canvasTop.value)) + 'px',
+		width: physicalWidth.value + 'px', height: physicalHeight.value + 'px'
+	}));
+	const pickerWidth = computed(() => Math.min(400, stageWidth.value - 24));
+	const colorSize = computed(() => Math.floor(Math.min((pickerWidth.value - 32) / 10, (stageHeight.value - 124) / 3, 36)));
+	const canvasOffsetX = ref(0);
+	const canvasOffsetY = ref(0);
+	let session = 0;
+	let lastPointX = 0;
+	let lastPointY = 0;
+	let lastTime = 0;
+	let lastWidth = 0;
+	let currentDrawLines = [] as DrawLine[];
+	let isDrawing = false;
+
+	const setupHidpi = () => {
+		if (canvas.value == null || ctx.value == null) return;
+		const dpr = pixelRatio.value;
+		canvas.value.width = Math.round(physicalWidth.value * dpr);
+		canvas.value.height = Math.round(physicalHeight.value * dpr);
+		if (rotated.value) {
+			ctx.value.setTransform(0, dpr, -dpr, 0, physicalWidth.value * dpr, 0);
+		} else {
+			ctx.value.setTransform(dpr, 0, 0, dpr, 0, 0);
+		}
+	};
+
+	const refreshCanvasOffset = () => {
+		// #ifndef MP
+		if (canvas.value == null) return;
+		const rect = canvas.value!.getBoundingClientRect();
+		canvasOffsetX.value = rect.left;
+		canvasOffsetY.value = rect.top;
+		// #endif
+	};
+
+	// 箭头函数里直接引用自身会「找不到名称 createCanvasCtx」，用一个同型变量做间接递归
+	let createCanvasCtxProxy = (id : string, token : number, ready : (context : CanvasContext, target : CanvasRenderingContext2D) => void, attempts : number) => {};
+	const createCanvasCtx = (id : string, token : number, ready : (context : CanvasContext, target : CanvasRenderingContext2D) => void, attempts : number) => {
+		if (token != session || !visibleSync.value) return;
+		const retry = () => {
+			if (token != session) return;
+			if (attempts < 4) {
+				setTimeout(() => createCanvasCtxProxy(id, token, ready, attempts + 1), 60);
+			} else {
+				exporting.value = false;
+				isSaving.value = false;
+				uni.showToast({title: '画布初始化失败，请重新打开', icon: 'none'});
+			}
+		};
+		uni.createCanvasContextAsync({
+			id: id,
+			component: componentInstance,
+			success: (context : CanvasContext) => {
+				if (token != session) return;
+				// #ifdef APP-HARMONY
+				const element = uni.getElementById(id) as UniCanvasElement | null;
+				const target = element?.getContext('2d') ?? null;
+				// #endif
+				// #ifndef APP-HARMONY
+				const target = context.getContext('2d');
+				// #endif
+				if (target == null || target.canvas == null) {
+					retry();
+					return;
+				}
+				ready(context, target);
+			},
+			fail: (_e: UniError) => {
+				retry();
+			}
+		});
+	};
+	createCanvasCtxProxy = createCanvasCtx;
+
+	const readPen = () => {
+		const color = uni.getStorageSync('canvas_stroke_style') as string;
+		const width = parseInt('' + uni.getStorageSync('canvas_line_width'));
+		strokeStyle.value = props.strokeStyle || color || '#000000';
+		setLineWidth.value = Math.min(20, Math.max(1, props.lineWidth || width || 3));
+	};
+
+	const changeStrokeStyle = (c : string) => {
+		strokeStyle.value = c;
+		// 画笔颜色持久化到缓存，下次打开画板保持
+		uni.setStorage({
+			key: 'canvas_stroke_style',
+			data: c
+		});
+	};
+
+	const changeLineWidth = (e : UniSliderChangeEvent) => {
+		setLineWidth.value = e.detail.value;
+		// 画笔粗细持久化到缓存，下次打开画板保持
+		uni.setStorage({
+			key: 'canvas_line_width',
+			data: e.detail.value
+		});
+	};
+
+	const dismissPopup = () => {
+		showCustomPopup.value = false;
+		signImage.value = '';
+	};
+
+	const toggleDirection = () => {
+		direction.value = landscape.value ? 'portrait' : 'landscape';
+		emit('orientationChange', direction.value);
+	};
+
+	const drawLine = (target : CanvasRenderingContext2D, line : DrawLine) => {
+		target.beginPath();
+		if (line.startX == line.endX && line.startY == line.endY) {
+			target.fillStyle = line.color;
+			target.arc(line.startX, line.startY, line.lineWidth / 2, 0, Math.PI * 2);
+			target.fill();
+			return;
+		}
+		target.strokeStyle = line.color;
+		target.lineWidth = line.lineWidth;
+		target.lineCap = 'round';
+		target.moveTo(line.startX, line.startY);
+		target.lineTo(line.endX, line.endY);
+		target.stroke();
+	};
+
+	const drawStrokesOn = (target : CanvasRenderingContext2D) => {
+		for (const stroke of drawHistory.value) {
+			for (const line of stroke.lines) drawLine(target, line);
+		}
+	};
+
+	const redrawHistory = () => {
+		if (ctx.value == null) return;
+		ctx.value!.clearRect(0, 0, canvasw.value, canvash.value);
+		drawStrokesOn(ctx.value);
+	};
+
+	const end = () => {
+		isDrawing = false;
+		if (currentDrawLines.length > 0) {
+			drawHistory.value.push({ lines: currentDrawLines });
+			currentDrawLines = [];
+		}
+		hasInk.value = drawHistory.value.length > 0;
+	};
+
+	// 记录上一次书写的有效画幅，避免连续横竖切换时反复缩小。
+	let inkWidth = 0;
+	let inkHeight = 0;
+	let lastCanvasWidth = 0;
+	let lastCanvasHeight = 0;
+	// 4 个依赖合成一个字符串再 watch：UTS 里 watch 多源数组的回调参数类型推导不出来
+	const layoutKey = computed((): string => {
+		const r = rotated.value ? '1' : '0';
+		return canvasw.value + '|' + canvash.value + '|' + r + '|' + pixelRatio.value;
+	});
+	watch(layoutKey, (_key: any | null) => {
+		if (!visibleSync.value || ctx.value == null) return;
+		end();
+		const oldWidth = lastCanvasWidth;
+		const oldHeight = lastCanvasHeight;
+		lastCanvasWidth = canvasw.value;
+		lastCanvasHeight = canvash.value;
+		if (drawHistory.value.length > 0 && oldWidth > 0 && oldHeight > 0 && (canvasw.value != oldWidth || canvash.value != oldHeight)) {
+			const scale = Math.min(canvasw.value / inkWidth, canvash.value / inkHeight);
+			const sx = annotation.value ? canvasw.value / oldWidth : scale;
+			const sy = annotation.value ? canvash.value / oldHeight : scale;
+			const dx = (canvasw.value - oldWidth * sx) / 2;
+			const dy = (canvash.value - oldHeight * sy) / 2;
+			for (const stroke of drawHistory.value) {
+				for (const line of stroke.lines) {
+					line.startX = line.startX * sx + dx;
+					line.startY = line.startY * sy + dy;
+					line.endX = line.endX * sx + dx;
+					line.endY = line.endY * sy + dy;
+					if (!annotation.value) line.lineWidth *= scale;
+				}
+			}
+			inkWidth *= sx;
+			inkHeight *= sy;
+		}
+		nextTick(() => {
+			if (!visibleSync.value) return;
+			setupHidpi();
+			redrawHistory();
+		});
+	});
+
+	const updateCanvasLayout = () => {
+		windowInfo.value = uni.getWindowInfo();
+	};
+
+	const setVisible = (value : boolean) => {
+		const token = ++session;
+		visibleSync.value = value;
+		dismissPopup();
+		isSaving.value = false;
+		exporting.value = false;
+		ctx.value = null;
+		canvasContext.value = null;
+		canvas.value = null;
+		drawHistory.value = [];
+		currentDrawLines = [];
+		isDrawing = false;
+		hasInk.value = false;
+		if (!value) return;
+		direction.value = props.orientation;
+		updateCanvasLayout();
+		readPen();
+		nextTick(() => {
+			createCanvasCtx(canvasId, token, (context, target) => {
+				canvasContext.value = context;
+				ctx.value = target;
+				canvas.value = target.canvas;
+				setupHidpi();
+			}, 0);
+		});
+	};
+
+	const close = () => {
+		setVisible(false);
+		emit('close');
+	};
+	// 这个版本的 watch 不支持 getter 形式（要求 getter 返回 Ref），统一用 computed 包一层再监听
+	const visibleProp = computed((): boolean => props.visible);
+	const orientationProp = computed((): string => props.orientation);
+	const penProp = computed((): string => props.strokeStyle + '|' + props.lineWidth);
+	watch(visibleProp, (_v: any | null) => { setVisible(props.visible); });
+	watch(orientationProp, (_v: any | null) => { direction.value = props.orientation; });
+	watch(penProp, (_v: any | null) => { readPen(); });
+	onMounted(() => {
+		if (props.visible) setVisible(true);
+		uni.$on('appWindowResize', updateCanvasLayout);
+		// #ifdef WEB || MP-WEIXIN
+		uni.onWindowResize(updateCanvasLayout);
+		// #endif
+	});
+	onUnmounted(() => {
+		session++;
+		uni.$off('appWindowResize', updateCanvasLayout);
+		// #ifdef WEB || MP-WEIXIN
+		uni.offWindowResize(updateCanvasLayout);
+		// #endif
+	});
+
+	const exportFailed = () => {
+		exporting.value = false;
+		isSaving.value = false;
+		uni.showToast({ title: '图片生成失败，请重试', icon: 'none' });
+	};
+
+	// #ifndef WEB
+	const saveImageFile = (filePath : string) => {
+		uni.saveImageToPhotosAlbum({
+			filePath: filePath,
+			success: () => {
+				isSaving.value = false;
+				uni.showToast({
+					title: '保存成功',
+					icon: 'success'
+				});
+				emit('save');
+			},
+			fail: (err : IMediaError) => {
+				isSaving.value = false;
+				// #ifdef MP
+				// 保存失败（如用户未授权相册权限）时降级为预览图片，长按即可保存
+				uni.showToast({
+					title: '长按图片可保存到相册',
+					icon: 'none'
+				});
+				setTimeout(() => {
+					uni.previewImage({
+						urls: [filePath],
+						showmenu: true
+					});
+				}, 1000);
+				// #endif
+				// #ifndef MP
+				uni.showToast({
+					title: '保存失败',
+					icon: 'none'
+				});
+				// #endif
+			}
+		});
+	};
+
+	const writeImage = (dataUrl : string) => {
+		const base64Prefix = 'base64,';
+		const base64Index = dataUrl.indexOf(base64Prefix);
+		if (dataUrl.length == 0 || dataUrl == 'data:,' || base64Index == -1) {
+			isSaving.value = false;
+			uni.showToast({
+				title: '保存失败',
+				icon: 'none'
+			});
+			return;
+		}
+
+		// 将 base64 转换为临时文件路径
+		const base64Data = dataUrl.substring(base64Index + base64Prefix.length);
+		const fs = uni.getFileSystemManager();
+		// #ifdef MP
+		const folder = uni.env.USER_DATA_PATH;
+		// #endif
+		// #ifndef MP
+		const folder = uni.env.CACHE_PATH;
+		// #endif
+		const filePath = `${folder}/czh_signature_${Date.now()}.png`;
+
+		fs.writeFile({
+			filePath: filePath,
+			data: base64Data,
+			encoding: 'base64',
+			success: () => {
+				saveImageFile(filePath);
+			},
+			fail: (err) => {
+				isSaving.value = false;
+				uni.showToast({
+					title: '保存失败',
+					icon: 'none'
+				});
+			}
+		});
+	};
+
+	// #endif
+
+	// #ifdef APP
+	const saveByDataUrl = () => {
+		const dataUrl = canvasContext.value?.toDataURL() ?? '';
+		redrawHistory();
+		writeImage(dataUrl);
+	};
+
+	const fallbackSave = () => {
+		redrawHistory();
+		setTimeout(() => {
+			saveByDataUrl();
+		}, 50);
+	};
+
+	const drawContentAndSave = (snapshotPath : string) => {
+		if (ctx.value == null || canvasContext.value == null) {
+			fallbackSave();
+			return;
+		}
+		uni.getImageInfo({
+			src: snapshotPath,
+			success: (info) => {
+				if (canvasContext.value == null) {
+					isSaving.value = false;
+					fallbackSave();
+					return;
+				}
+				const img = canvasContext.value!.createImage();
+				img.onload = () => {
+					if (ctx.value == null) {
+						isSaving.value = false;
+						return;
+					}
+					const dpr = pixelRatio.value;
+					const canvasPhysW = canvasw.value * dpr;
+					const canvasPhysH = canvash.value * dpr;
+					const snapshotScale = info.width / canvasw.value;
+					let srcY = navHeight.value * snapshotScale;
+					let srcH = canvash.value * snapshotScale;
+					if (srcY + srcH > info.height) {
+						srcH = info.height - srcY;
+					}
+					ctx.value!.setTransform(1, 0, 0, 1, 0, 0);
+					ctx.value!.clearRect(0, 0, canvasPhysW, canvasPhysH);
+					ctx.value!.fillStyle = props.bgColor;
+					ctx.value!.fillRect(0, 0, canvasPhysW, canvasPhysH);
+					ctx.value!.globalAlpha = 1;
+					ctx.value!.globalCompositeOperation = 'source-over';
+					ctx.value!.drawImage(img, 0, srcY, info.width, srcH, 0, 0, canvasPhysW, canvasPhysH);
+					ctx.value!.setTransform(dpr, 0, 0, dpr, 0, 0);
+					ctx.value!.globalAlpha = 1;
+					drawStrokesOn(ctx.value!);
+					setTimeout(() => {
+						// #ifdef APP-IOS
+						// iOS 蒸汽模式下对画布元素调用 takeSnapshot 会抛原生桥接异常（Argument does not match Objective-C Class），
+						// 这里改用 toDataURL 导出画布内容再落临时文件
+						saveByDataUrl();
+						// #endif
+						// #ifndef APP-IOS
+						if (canvas.value != null) {
+							canvas.value!.takeSnapshot({
+								type: 'file',
+								format: 'png',
+								success: (res) => {
+									redrawHistory();
+									saveImageFile(res.tempFilePath);
+								},
+								fail: (err) => {
+									saveByDataUrl();
+								}
+							});
+						} else {
+							saveByDataUrl();
+						}
+						// #endif
+					}, 100);
+				};
+				img.onerror = () => fallbackSave();
+				img.src = snapshotPath;
+			},
+			fail: () => {
+				fallbackSave();
+			}
+		});
+	};
+
+	const saveWithContent = () => {
+		isSaving.value = true;
+		if (props.contentElementId == '') {
+			fallbackSave();
+			return;
+		}
+		const contentEl = uni.getElementById(props.contentElementId);
+		if (contentEl == null) {
+			fallbackSave();
+			return;
+		}
+		contentEl.takeSnapshot({
+			type: 'file',
+			format: 'png',
+			success: (res) => {
+				drawContentAndSave(res.tempFilePath);
+			},
+			fail: (err) => {
+				fallbackSave();
+			}
+		});
+	};
+
+	// #endif
+
+	// #ifdef WEB || MP
+	// 将 contentText 逐字符换行绘制到画布（canvas 无自动换行），用于 H5/小程序端合成题目内容
+	const drawContentText = () => {
+		if (ctx.value == null) return;
+		const text = props.contentText;
+		if (text == '') return;
+		const padding = 15;
+		const lineHeight = 24;
+		const maxWidth = canvasw.value - padding * 2;
+		ctx.value!.fillStyle = '#333333';
+		ctx.value!.font = '15px sans-serif';
+		ctx.value!.textBaseline = 'top';
+		let y = padding;
+		const paragraphs = text.split('\n');
+		for (let p = 0; p < paragraphs.length; p++) {
+			const paragraph = paragraphs[p];
+			if (paragraph == '') {
+				y += lineHeight / 2;
+				continue;
+			}
+			let line = '';
+			for (let i = 0; i < paragraph.length; i++) {
+				const testLine = line + paragraph.substring(i, i + 1);
+				if (ctx.value!.measureText(testLine).width > maxWidth && line != '') {
+					ctx.value!.fillText(line, padding, y);
+					line = paragraph.substring(i, i + 1);
+					y += lineHeight;
+				} else {
+					line = testLine;
+				}
+				if (y > canvash.value) break;
+			}
+			if (y > canvash.value) break;
+			if (line != '') {
+				ctx.value!.fillText(line, padding, y);
+				y += lineHeight;
+			}
+		}
+	};
+
+	// H5/小程序端没有元素截图能力（takeSnapshot 不支持），保存时重绘导出「底色 + 题目文本 + 笔迹」批注图：
+	// H5 触发浏览器下载；小程序写入本地文件后保存相册，保存失败降级为预览并提示长按保存
+	const saveLayerImage = () => {
+		if (ctx.value == null || canvasContext.value == null) {
+			uni.showToast({
+				title: '画布未初始化',
+				icon: 'none'
+			});
+			return;
+		}
+		isSaving.value = true;
+		// 依次重绘：底色 → 题目文本（contentText）→ 笔迹，取出图片数据后恢复透明覆盖层
+		ctx.value!.globalCompositeOperation = 'source-over';
+		ctx.value!.clearRect(0, 0, canvasw.value, canvash.value);
+		ctx.value!.fillStyle = props.bgColor;
+		ctx.value!.fillRect(0, 0, canvasw.value, canvash.value);
+		drawContentText();
+		drawStrokesOn(ctx.value);
+		const dataUrl = canvasContext.value!.toDataURL();
+		redrawHistory();
+
+		// #ifdef WEB
+		isSaving.value = false;
+		if (dataUrl.length == 0 || dataUrl == 'data:,') {
+			uni.showToast({
+				title: '保存失败',
+				icon: 'none'
+			});
+			return;
+		}
+		downloadByDataUrl(dataUrl);
+		// #endif
+
+		// #ifdef MP
+		writeImage(dataUrl);
+		// #endif
+	};
+	// #endif
+
+	// #ifdef WEB
+	// dataURL 转 Blob 后下载：部分浏览器会拦截 dataURL 形式的大文件下载，Blob 方式更稳定
+	const downloadByDataUrl = (dataUrl : string) => {
+		const base64Index = dataUrl.indexOf('base64,');
+		let url = dataUrl;
+		if (base64Index != -1) {
+			const binary = atob(dataUrl.substring(base64Index + 7));
+			const bytes = new Uint8Array(binary.length);
+			for (let i = 0; i < binary.length; i++) {
+				bytes[i] = binary.charCodeAt(i);
+			}
+			url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+		}
+		const link = document.createElement('a');
+		link.href = url;
+		link.download = `czh_signature_${Date.now()}.png`;
+		document.body!.appendChild(link);
+		link.click();
+		document.body!.removeChild(link);
+		if (base64Index != -1) {
+			URL.revokeObjectURL(url);
+		}
+		emit('save');
+		uni.showToast({
+			title: '图片已开始下载',
+			icon: 'none'
+		});
+	};
+	// #endif
+
+	// #ifdef WEB
+	// H5 端优先截真实内容（富文本、公式、题目配图都在），再叠加笔迹；截图失败回退纯文本重绘
+	const HTML2CANVAS_PATHS = [
+		'/static/lib/html2canvas.min.js',
+		'/uni_modules/czh-signature/static/lib/html2canvas.min.js'
+	];
+	let html2canvasTask : Promise<boolean> | null = null;
+
+	const injectHtml2Canvas = (src : string) : Promise<boolean> => {
+		return new Promise<boolean>((resolve) => {
+			const win = window as any;
+			const script = document.createElement('script');
+			script.src = src;
+			script.onload = () => {
+				resolve(win.html2canvas != null)
+			};
+			script.onerror = () => {
+				resolve(false)
+			};
+			document.head!.appendChild(script);
+		});
+	};
+
+	// 按需加载 html2canvas（只在首次保存时注入一次），多个候选路径依次尝试：
+	// 宿主项目的 static/lib 优先，其次用插件自带的 static/lib
+	const loadHtml2Canvas = () : Promise<boolean> => {
+		const win = window as any;
+		if (win.html2canvas != null) {
+			return new Promise<boolean>((resolve) => {
+				resolve(true)
+			});
+		}
+		if (html2canvasTask != null) {
+			return html2canvasTask!
+		}
+		html2canvasTask = new Promise<boolean>((resolve) => {
+			let index = 0;
+			const next = () => {
+				if (index >= HTML2CANVAS_PATHS.length) {
+					html2canvasTask = null;
+					resolve(false);
+					return
+				}
+				const src = HTML2CANVAS_PATHS[index];
+				index++;
+				injectHtml2Canvas(src).then((ok : boolean) => {
+					if (ok) {
+						resolve(true)
+					} else {
+						next()
+					}
+				});
+			};
+			next();
+		});
+		return html2canvasTask!
+	};
+
+	// 选截图目标：swiper 的滑动帧靠 transform 位移、且只有当前槽位渲染了内容，
+	// 所以先挑与画板区域重合度最高的 swiper-item；再往里取滚动容器的内容层
+	// （.uni-scroll-view-content）——html2canvas 不认内层 scrollTop，截内容层再按位移裁切才不会丢滚动位置
+	const pickCaptureTarget = (root : Element, area : DOMRect) : Element => {
+		let item : Element = root;
+		let bestOverlap = 0;
+		const items = root.querySelectorAll('uni-swiper-item, swiper-item');
+		for (let i = 0; i < items.length; i++) {
+			const rect = items[i].getBoundingClientRect();
+			if (rect.width <= 0 || rect.height <= 0) continue;
+			const w = Math.min(rect.right, area.right) - Math.max(rect.left, area.left);
+			const h = Math.min(rect.bottom, area.bottom) - Math.max(rect.top, area.top);
+			const overlap = (w > 0 && h > 0) ? w * h : 0;
+			if (overlap > bestOverlap) {
+				bestOverlap = overlap;
+				item = items[i];
+			}
+		}
+		const contentLayer = item.querySelector('.uni-scroll-view-content');
+		if (contentLayer != null) {
+			const layerRect = contentLayer.getBoundingClientRect();
+			if (layerRect.width > 0 && layerRect.height > 0) {
+				return contentLayer
+			}
+		}
+		return item
+	};
+
+	// 判断画布是否基本是空白：缩到 32×32 采样，非白点太少就认为是白图
+	const isBlankCanvas = (source : any) : boolean => {
+		const probe = document.createElement('canvas');
+		probe.width = 32;
+		probe.height = 32;
+		const pctx = probe.getContext('2d');
+		if (pctx == null) return false;
+		pctx.drawImage(source, 0, 0, 32, 32);
+		const data = pctx.getImageData(0, 0, 32, 32).data;
+		let colored = 0;
+		for (let i = 0; i < data.length; i += 4) {
+			if (data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240) colored++;
+		}
+		return colored < 6
+	};
+
+	const saveByDomCapture = () => {
+		const canvasEl = canvas.value;
+		const contentEl = props.contentElementId != '' ? document.getElementById(props.contentElementId) : null;
+		if (canvasEl == null || canvasContext.value == null || contentEl == null) {
+			saveLayerImage();
+			return
+		}
+		const canvasRect = canvasEl.getBoundingClientRect();
+		if (canvasRect.width <= 0 || canvasRect.height <= 0) {
+			saveLayerImage();
+			return
+		}
+		const target = pickCaptureTarget(contentEl, canvasRect);
+		const targetRect = target.getBoundingClientRect();
+		if (targetRect.width <= 0 || targetRect.height <= 0) {
+			saveLayerImage();
+			return
+		}
+		// 内容层比可视区高时按完整内容截，再按滚动位移裁出可视区
+		let captureH = targetRect.height;
+		const targetScrollH = (target as any).scrollHeight;
+		if (targetScrollH != null && targetScrollH > captureH) {
+			captureH = targetScrollH;
+		}
+		isSaving.value = true;
+		let ratio = Math.min(pixelRatio.value > 0 ? pixelRatio.value : 1, 2);
+		// 长内容 + 高清屏会把画布撑得过大，超过 6000px 时降为 1 倍
+		if (captureH * ratio > 6000) {
+			ratio = 1;
+		}
+		loadHtml2Canvas().then((ok : boolean) => {
+			if (!ok) {
+				saveLayerImage();
+				return
+			}
+			const win = window as any;
+			win.html2canvas(target, {
+				backgroundColor: props.bgColor,
+				scale: ratio,
+				useCORS: true,
+				logging: false,
+				width: targetRect.width,
+				height: captureH
+			}).then((shot : any) => {
+				// 只裁出画板覆盖的可视区域，再按同一比例叠加笔迹，保证笔迹与内容对齐
+				const offsetX = (canvasRect.left - targetRect.left) * ratio;
+				const offsetY = (canvasRect.top - targetRect.top) * ratio;
+				const outW = Math.round(canvasRect.width * ratio);
+				const outH = Math.round(canvasRect.height * ratio);
+				const out = document.createElement('canvas');
+				out.width = outW;
+				out.height = outH;
+				const octx = out.getContext('2d');
+				if (octx == null) {
+					isSaving.value = false;
+					saveLayerImage();
+					return
+				}
+				octx.fillStyle = props.bgColor;
+				octx.fillRect(0, 0, outW, outH);
+				octx.drawImage(shot, offsetX, offsetY, outW, outH, 0, 0, outW, outH);
+				// 截出来是白图（元素没渲染出来）时退回纯文本重绘，避免保存一张空白图
+				if (isBlankCanvas(out)) {
+					isSaving.value = false;
+					saveLayerImage();
+					return
+				}
+				octx.scale(ratio, ratio);
+				drawStrokesOn(octx);
+				isSaving.value = false;
+				downloadByDataUrl(out.toDataURL('image/png'));
+			}).catch((_e: any | null) => {
+				saveLayerImage();
+			});
+		});
+	};
+	// #endif
+
+	const finish = (dataUrl : string) => {
+		dismissPopup();
+		emit('finish', dataUrl);
+	};
+
+	// base64 回退导出：takeSnapshot 不可用或失败时使用
+	const finishByDataUrl = (context : CanvasContext, token : number, action : string) => {
+		let url = '';
+		try {
+			url = context.toDataURL();
+		} catch (err) {
+			exportFailed();
+			return;
+		}
+		if (!url || url.indexOf('base64,') < 0) {
+			exportFailed();
+			return;
+		}
+		exporting.value = false;
+		isSaving.value = false;
+		if (action == 'preview') {
+			signImage.value = url;
+		} else if (action == 'finish') {
+			finish(url);
+		} else {
+			// #ifdef WEB
+			downloadByDataUrl(url);
+			// #endif
+			// #ifndef WEB
+			isSaving.value = true;
+			writeImage(url);
+			// #endif
+		}
+	};
+
+	// 按逻辑尺寸重绘，横签导出的宽高和文字方向与用户书写时一致。
+	const exportSignature = (action : string) => {
+		if (isSaving.value) return;
+		end();
+		if (!hasInk.value) {
+			uni.showToast({title: '请先签名', icon: 'none'});
+			return;
+		}
+		isSaving.value = true;
+		exporting.value = true;
+		const token = session;
+		const render = (context : CanvasContext, target : CanvasRenderingContext2D) => {
+			const dpr = pixelRatio.value;
+			target.canvas.width = Math.round(canvasw.value * dpr);
+			target.canvas.height = Math.round(canvash.value * dpr);
+			target.setTransform(dpr, 0, 0, dpr, 0, 0);
+			if (props.bgColor != 'transparent') {
+				target.fillStyle = props.bgColor;
+				target.fillRect(0, 0, canvasw.value, canvash.value);
+			}
+			drawStrokesOn(target);
+			context.requestAnimationFrame(() => {
+				if (token != session) return;
+
+				// #ifdef APP
+				// App 端对主画布截图（离屏隐藏画布截不到笔迹），稍等画布渲染完成后再截，避免空图
+				if (action == 'finish' && canvas.value != null) {
+					setTimeout(() => {
+						if (token != session) return;
+						canvas.value!.takeSnapshot({
+							type: 'file',
+							format: 'png',
+							success: (snap) => {
+								if (token != session) return;
+								exporting.value = false;
+								isSaving.value = false;
+								finish(snap.tempFilePath);
+							},
+							fail: () => {
+								finishByDataUrl(context, token, action);
+							}
+						});
+					}, 100);
+					return;
+				}
+				// #endif
+
+				finishByDataUrl(context, token, action);
+			});
+		};
+		nextTick(() => createCanvasCtx(canvasId + '-export', token, render, 0));
+	};
+
+	const save = () => {
+		if (isSaving.value) return;
+		if (!annotation.value) {
+			exportSignature('save');
+			return;
+		}
+		end();
+		if (canvas.value == null && canvasContext.value == null) {
+			uni.showToast({
+				title: '画布未初始化',
+				icon: 'none'
+			});
+			return;
+		}
+		// #ifdef APP
+		saveWithContent();
+		// #endif
+		// #ifdef WEB
+		saveByDomCapture();
+		// #endif
+		// #ifdef MP
+		saveLayerImage();
+		// #endif
+	};
+
+	const toPoint = (x : number, y : number) : TouchPoint => {
+		// 与 setupHidpi 的顺时针矩阵互逆，笔迹始终存为正向逻辑坐标。
+		return rotated.value ? { x: y, y: physicalWidth.value - x } : { x, y };
+	};
+
+	const addPoint = (point : TouchPoint, first : boolean) => {
+		if (ctx.value == null || isSaving.value || showCustomPopup.value || signImage.value != '') return;
+		const now = Date.now();
+		if (first) {
+			if (isDrawing) return;
+			isDrawing = true;
+			hasInk.value = true;
+			inkWidth = canvasw.value;
+			inkHeight = canvash.value;
+			lastPointX = point.x;
+			lastPointY = point.y;
+			lastWidth = setLineWidth.value;
+		} else {
+			if (!isDrawing) return;
+			const distance = Math.hypot(point.x - lastPointX, point.y - lastPointY);
+			if (distance < 0.3) return;
+			if (!annotation.value && props.openSmooth) {
+				const speed = distance / Math.max(now - lastTime, 4);
+				const width = setLineWidth.value * (0.45 + 0.9 / (1 + speed));
+				lastWidth += (width - lastWidth) * 0.35;
+			}
+		}
+		const line : DrawLine = {
+			startX: lastPointX,
+			startY: lastPointY,
+			endX: point.x,
+			endY: point.y,
+			color: strokeStyle.value,
+			lineWidth: lastWidth
+		};
+		currentDrawLines.push(line);
+		drawLine(ctx.value, line);
+		lastTime = now;
+		lastPointX = point.x;
+		lastPointY = point.y;
+	};
+
+	// #ifdef WEB
+	type WebPointer = { clientX: number, clientY: number, isPrimary?: boolean, button?: number }
+	const pointerStart = (e : WebPointer) => {
+		if (e.isPrimary == false || (e.button != null && e.button != 0)) return;
+		refreshCanvasOffset();
+		addPoint(toPoint(e.clientX - canvasOffsetX.value, e.clientY - canvasOffsetY.value), true);
+	};
+	const pointerMove = (e : WebPointer) => {
+		if (!isDrawing || e.isPrimary == false) return;
+		addPoint(toPoint(e.clientX - canvasOffsetX.value, e.clientY - canvasOffsetY.value), false);
+	};
+	// #endif
+	// #ifndef WEB
+	const touchPoint = (e : UniTouchEvent) : TouchPoint => {
+		const touch = e.touches[0];
+		// #ifdef MP
+		return toPoint(touch.x, touch.y);
+		// #endif
+		// #ifndef MP
+		return toPoint(touch.clientX - canvasOffsetX.value, touch.clientY - canvasOffsetY.value);
+		// #endif
+	};
+	const start = (e : UniTouchEvent) => {
+		if (e.touches.length != 1) return;
+		refreshCanvasOffset();
+		addPoint(touchPoint(e), true);
+	};
+	const move = (e : UniTouchEvent) => {
+		if (!isDrawing || e.touches.length != 1) return;
+		addPoint(touchPoint(e), false);
+	};
+	// #endif
+
+	const drawRevoke = () => {
+		end();
+		if (drawHistory.value.length == 0) {
+			hasInk.value = false;
+			return;
+		}
+		drawHistory.value.pop();
+		redrawHistory();
+		hasInk.value = drawHistory.value.length > 0;
+	};
+
+	const clear = () => {
+		isDrawing = false;
+		if (ctx.value != null) {
+			ctx.value!.clearRect(0, 0, canvasw.value, canvash.value);
+		}
+		drawHistory.value = [] as DrawStroke[];
+		currentDrawLines = [] as DrawLine[];
+		hasInk.value = false;
+	}
+</script>
+
+<style>
+	.sign-overlay {
+		position: fixed;
+		left: 0;
+		width: 100%;
+		z-index: 10001;
+		overflow: hidden;
+		/* #ifdef WEB */
+		user-select: none;
+		/* #endif */
+	}
+
+	.sign-stage {
+		position: absolute;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.sign-header, .sign-tools {
+		width: 100%;
+		flex-shrink: 0;
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.sign-header {
+		padding: 0 16px;
+	}
+
+	.sign-title {
+		font-size: 18px;
+		font-weight: bold;
+		color: #172e2c;
+	}
+
+	.sign-return, .sign-turn {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		width: 68px;
+		height: 44px;
+	}
+
+	.sign-return-text, .sign-accent {
+		font-size: 14px;
+		color: #344947;
+		padding: 6px 3px;
+	}
+
+	.sign-turn {
+		justify-content: flex-end;
+	}
+
+	.sign-turn-icon {
+		width: 17px;
+		height: 17px;
+		margin-right: 2px;
+	}
+
+	.sign-accent {
+		font-weight: bold;
+		color: #08796b;
+	}
+
+	.sign-paper {
+		position: relative;
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		border: 1px dashed #b4cac6;
+		border-radius: 6px;
+	}
+
+	.sign-hint {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.sign-hint-icon {
+		width: 52px;
+		height: 52px;
+		margin-bottom: 10px;
+	}
+
+	.sign-hint-text {
+		font-size: 17px;
+		color: #849996;
+	}
+
+	.sign-baseline {
+		position: absolute;
+		bottom: 18%;
+		left: 9%;
+		width: 82%;
+		height: 1px;
+		background-color: #dae6e4;
+	}
+
+	.sign-icon {
+		width: 21px;
+		height: 21px;
+	}
+
+	.sign-tool {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		flex: 1;
+		min-width: 38px;
+		max-width: 74px;
+		height: 54px;
+	}
+
+	.sign-tool-text {
+		font-size: 12px;
+		color: #344947;
+		margin-top: 4px;
+	}
+
+	.ink-dot {
+		width: 21px;
+		height: 21px;
+		border: 2px solid #ffffff;
+		border-radius: 11px;
+		box-shadow: 0 0 2px #8ca6a2;
+	}
+
+	.sign-separator {
+		width: 1px;
+		height: 24px;
+		background-color: #cadbd8;
+	}
+
+	.sign-muted {
+		opacity: 0.42;
+	}
+
+	.sign-space {
+		flex: 5;
+	}
+
+	.sign-primary {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+		flex-shrink: 0;
+		background-color: #078775;
+		height: 44px;
+		padding: 0 16px;
+		margin-left: 8px;
+		border-radius: 7px;
+	}
+
+	.sign-compact {
+		padding: 0 14px;
+	}
+
+	.sign-primary-text {
+		font-size: 15px;
+		font-weight: bold;
+		color: #ffffff;
+	}
+
+	.sign-check {
+		width: 18px;
+		height: 18px;
+		margin-right: 6px;
+	}
+
+	.sign-modal {
+		position: absolute;
+		z-index: 3;
+		background-color: rgba(14, 38, 36, 0.38);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.saving-box {
+		padding: 12px 18px;
+		border-radius: 6px;
+		background-color: rgba(0, 0, 0, 0.72);
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+	}
+
+	.saving-text {
+		font-size: 14px;
+		color: #ffffff;
+	}
+
+	.sign-dialog {
+		display: flex;
+		flex-direction: column;
+		background-color: #ffffff;
+		padding: 12px 16px;
+		border-radius: 8px;
+	}
+
+	.sign-dialog-head, .sign-preview-actions, .ink-row, .ink-width {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+	}
+
+	.sign-dialog-head {
+		margin-bottom: 8px;
+	}
+
+	.sign-subtitle {
+		font-size: 16px;
+		font-weight: bold;
+		color: #172e2c;
+	}
+
+	.sign-result {
+		width: 100%;
+		margin: 14px 0;
+		background-color: #f3f7f6;
+	}
+
+	.ink-cell {
+		border-radius: 6px;
+		border: 2px solid transparent;
+		padding: 1px;
+	}
+
+	.ink-active {
+		border-color: #078775;
+	}
+
+	.ink-swatch {
+		flex: 1;
+		border-radius: 3px;
+		border: 1px solid rgba(0, 0, 0, 0.07);
+	}
+
+	.ink-width {
+		margin-top: 8px;
+		height: 42px;
+	}
+
+	.ink-slider {
+		flex: 1;
+		margin: 0 14px;
+	}
+
+	.ink-value {
+		width: 38px;
+		color: #344947;
+		font-size: 13px;
+		text-align: right;
+	}
+
+	.nav {
+		width: 100%;
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 10px;
+		background-color: #F2F2F2;
+		height: 45px;
+		line-height: 45px;
+		color: #000;
+	}
+
+	.nav-left,
+	.nav-actions {
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+	}
+
+	.nav-icon-btn {
+		width: 24px;
+		height: 45px;
+		display: flex;
+		flex-direction: row;
+		align-items: center;
+		justify-content: center;
+	}
+
+	.nav-icon-img {
+		width: 20px;
+		height: 20px;
+	}
+
+	.nav-icon-img-close {
+		width: 24px;
+		height: 24px;
+	}
+
+	.sign-export {
+		position: absolute;
+		left: -10000px;
+		top: 0;
+	}
+
+	.sign-canvas {
+		position: absolute;
+		z-index: 1;
+		/* #ifdef WEB */
+		touch-action: none;
+		cursor: crosshair;
+		/* #endif */
+		/* 画布需透出下方的题目内容供批注：安卓端 canvas 的 rgba 透明度会被忽略、渲染成不透明浅灰，
+		   故这里必须用 transparent，否则打开画笔会蒙上一层白膜、撤销后也会变成白板 */
+		background-color: transparent;
+	}
+
+	.mr-3 {
+		margin-right: 12px;
+	}
+
+	/* #ifdef WEB */
+	.sign-return, .sign-turn, .sign-tool, .sign-primary, .sign-accent, .ink-cell, .nav-icon-btn, .sign-return-text {
+		cursor: pointer;
+	}
+	/* #endif */
+</style>

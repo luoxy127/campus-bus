@@ -1,0 +1,210 @@
+/**
+ * 司机端数据模型 + 从 UTSJSONObject 到强类型对象的映射
+ * uni-app x 的 UTS 是强类型语言，接口返回的 JSON 必须先映射成业务类型再用
+ */
+
+/** 地图坐标点（仅用于业务数据，地图组件的 polyline/markers 请直接用内置 Polyline/Marker 类型） */
+export type MapPoint = {
+  latitude: number
+  longitude: number
+}
+
+/** 司机任务列表项 */
+export type TaskItem = {
+  id: number
+  code: string
+  status: string
+  startTime: string
+  endTime: string
+  plateNo: string
+  busModel: string
+  routeName: string
+  startName: string
+  endName: string
+  pendingAlarms: number
+  remark: string
+}
+
+/** 轨迹点 */
+export type TrackPoint = {
+  lng: number
+  lat: number
+  speed: number
+  distance: number
+  offRoute: boolean
+  reportedAt: string
+}
+
+/** 偏离报警 */
+export type AlarmItem = {
+  id: number
+  type: string
+  message: string
+  distance: number
+  status: string
+  createdAt: string
+}
+
+/** 任务详情 */
+export type TaskDetail = {
+  id: number
+  code: string
+  status: string
+  startTime: string
+  endTime: string
+  confirmedAt: string
+  actualStartTime: string
+  actualEndTime: string
+  remark: string
+  plateNo: string
+  busModel: string
+  busCode: string
+  capacity: number
+  driverName: string
+  driverPhone: string
+  routeName: string
+  routeStart: string
+  routeEnd: string
+  distanceM: number
+  durationMin: number
+  routePoints: MapPoint[]
+  track: TrackPoint[]
+  alarms: AlarmItem[]
+  latestDistance: number
+  latestTime: string
+  latestSpeed: number
+  signatureUrl: string
+}
+
+/** 轨迹上报结果 */
+export type TrackResult = {
+  accepted: number
+  offRoute: boolean
+  distance: number
+  alarmTriggered: boolean
+  message: string
+}
+
+/* ----------------------------- 映射函数 ----------------------------- */
+
+export function toTaskItem(o: UTSJSONObject): TaskItem {
+  const item: TaskItem = {
+    id: o.getNumber('id') ?? 0,
+    code: o.getString('code') ?? '',
+    status: o.getString('status') ?? '',
+    startTime: o.getString('start_time') ?? '',
+    endTime: o.getString('end_time') ?? '',
+    plateNo: o.getString('plate_no') ?? '',
+    busModel: o.getString('bus_model') ?? '',
+    routeName: o.getString('route_name') ?? '',
+    startName: o.getString('start_name') ?? '',
+    endName: o.getString('end_name') ?? '',
+    pendingAlarms: o.getNumber('pending_alarms') ?? 0,
+    remark: o.getString('remark') ?? ''
+  }
+  return item
+}
+
+export function toTrackPoint(o: UTSJSONObject): TrackPoint {
+  const point: TrackPoint = {
+    lng: o.getNumber('lng') ?? 0,
+    lat: o.getNumber('lat') ?? 0,
+    speed: o.getNumber('speed') ?? 0,
+    distance: o.getNumber('distance_to_route') ?? 0,
+    offRoute: (o.getNumber('is_off_route') ?? 0) == 1,
+    reportedAt: o.getString('reported_at') ?? ''
+  }
+  return point
+}
+
+export function toAlarmItem(o: UTSJSONObject): AlarmItem {
+  const alarm: AlarmItem = {
+    id: o.getNumber('id') ?? 0,
+    type: o.getString('type') ?? '',
+    message: o.getString('message') ?? '',
+    distance: o.getNumber('distance') ?? 0,
+    status: o.getString('status') ?? '',
+    createdAt: o.getString('created_at') ?? ''
+  }
+  return alarm
+}
+
+/** 路线坐标：后端 pointsLatLng = [{ lng, lat }, ...] → [MapPoint, ...] */
+export function toMapPoints(arr: UTSJSONObject[]): MapPoint[] {
+  const result: MapPoint[] = []
+  for (let i = 0; i < arr.length; i++) {
+    const pair = arr[i]
+    const point: MapPoint = {
+      latitude: pair.getNumber('lat') ?? 0,
+      longitude: pair.getNumber('lng') ?? 0
+    }
+    result.push(point)
+  }
+  return result
+}
+
+export function toTaskDetail(o: UTSJSONObject): TaskDetail {
+  const route = o.getJSON('route') ?? new UTSJSONObject()
+  const bus = o.getJSON('bus') ?? new UTSJSONObject()
+  const driver = o.getJSON('driver') ?? new UTSJSONObject()
+
+  const rawPoints = route.getArray<UTSJSONObject>('pointsLatLng') ?? []
+  const routePoints = toMapPoints(rawPoints)
+
+  const trackList: TrackPoint[] = []
+  const rawTrack = o.getArray<UTSJSONObject>('track') ?? []
+  for (let i = 0; i < rawTrack.length; i++) {
+    trackList.push(toTrackPoint(rawTrack[i]))
+  }
+
+  const alarmList: AlarmItem[] = []
+  const rawAlarms = o.getArray<UTSJSONObject>('alarms') ?? []
+  for (let i = 0; i < rawAlarms.length; i++) {
+    alarmList.push(toAlarmItem(rawAlarms[i]))
+  }
+
+  const latest = o.getJSON('latestPoint') ?? new UTSJSONObject()
+  const signature = o.getJSON('signature') ?? new UTSJSONObject()
+
+  const detail: TaskDetail = {
+    id: o.getNumber('id') ?? 0,
+    code: o.getString('code') ?? '',
+    status: o.getString('status') ?? '',
+    startTime: o.getString('start_time') ?? '',
+    endTime: o.getString('end_time') ?? '',
+    confirmedAt: o.getString('confirmed_at') ?? '',
+    actualStartTime: o.getString('actual_start_time') ?? '',
+    actualEndTime: o.getString('actual_end_time') ?? '',
+    remark: o.getString('remark') ?? '',
+    plateNo: bus.getString('plate_no') ?? '',
+    busModel: bus.getString('model') ?? '',
+    busCode: bus.getString('bus_code') ?? '',
+    capacity: bus.getNumber('capacity') ?? 0,
+    driverName: driver.getString('name') ?? '',
+    driverPhone: driver.getString('phone') ?? '',
+    routeName: route.getString('name') ?? '',
+    routeStart: route.getString('start_name') ?? '',
+    routeEnd: route.getString('end_name') ?? '',
+    distanceM: route.getNumber('distance_m') ?? 0,
+    durationMin: route.getNumber('duration_min') ?? 0,
+    routePoints: routePoints,
+    track: trackList,
+    alarms: alarmList,
+    latestDistance: latest.getNumber('distance_to_route') ?? 0,
+    latestTime: latest.getString('reported_at') ?? '',
+    latestSpeed: latest.getNumber('speed') ?? 0,
+    signatureUrl: signature.getString('url') ?? ''
+  }
+  return detail
+}
+
+export function toTrackResult(o: UTSJSONObject): TrackResult {
+  const result: TrackResult = {
+    accepted: o.getNumber('accepted') ?? 0,
+    offRoute: o.getBoolean('offRoute') ?? false,
+    distance: o.getNumber('distance') ?? 0,
+    alarmTriggered: o.getBoolean('alarmTriggered') ?? false,
+    message: o.getString('message') ?? ''
+  }
+  return result
+}
